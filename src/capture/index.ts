@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { chromium } from "playwright";
 import {
@@ -10,7 +10,7 @@ import {
 import { GENERATOR_VERSION, SCHEMA_VERSION, type ViewportConfig } from "../schemas/common";
 import { logger } from "../utils/logger";
 import { validateTargetUrl } from "../utils/url";
-import { mirrorAssets } from "./assets";
+import { extractUrlsFromCss, extractUrlsFromJs, mirrorAssets, rewriteCssUrls } from "./assets";
 import { extractDomAndCss } from "./dom-css";
 import { waitForHydration } from "./hydrate";
 import { profileRuntime, type RuntimeProfileResult } from "../profiler";
@@ -136,11 +136,33 @@ export async function captureWebsite(options: CaptureOptions): Promise<CaptureRe
       "utf8",
     );
 
+    // --- Deep asset URL collection ---
+    // 1. URLs referenced inside captured stylesheets (font binaries, background images, etc.)
+    const cssExtraUrls = extractUrlsFromCss(domCss.stylesheetsCss, page.url());
+
+    // 2. Asset paths embedded in JS bundles (GLBs, textures, HDRs, etc.)
+    //    Process scripts larger than 20 KB to skip tiny inline snippets / analytics tags.
+    const jsExtraUrls: string[] = [];
+    for (const script of domCss.scripts) {
+      if (script.sizeBytes > 20_000 && script.localPath) {
+        try {
+          const jsContent = await readFile(join(options.outputDir, script.localPath), "utf8");
+          jsExtraUrls.push(...extractUrlsFromJs(jsContent, page.url()));
+        } catch {
+          // Script file unreadable — skip
+        }
+      }
+    }
+
     logger.info("Mirroring visual assets and fonts...");
-    const assetsManifest = await mirrorAssets(page, {
+    const { manifest: assetsManifest, urlMap } = await mirrorAssets(page, {
       sourceUrl: page.url(),
       publicAssetsDir,
-      extraUrls: Array.from(networkAssetUrls),
+      extraUrls: [
+        ...Array.from(networkAssetUrls),
+        ...cssExtraUrls,
+        ...jsExtraUrls,
+      ],
       allowPrivateNetwork: options.allowPrivateNetwork,
     });
     await writeFile(
@@ -148,6 +170,10 @@ export async function captureWebsite(options: CaptureOptions): Promise<CaptureRe
       JSON.stringify(assetsManifest, null, 2),
       "utf8",
     );
+
+    // Rewrite stylesheet URLs to local paths and re-save so captured artifacts are self-contained.
+    const rewrittenCss = rewriteCssUrls(domCss.stylesheetsCss, page.url(), urlMap);
+    await writeFile(join(captureDir, "stylesheets.css"), rewrittenCss, "utf8");
 
     logger.info("Capturing reference screenshots across viewports...");
     const screenshots: ScreenshotRecord[] = [];
