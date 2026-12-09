@@ -1,6 +1,9 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Page } from "playwright";
+import jsBeautify from "js-beautify";
+
+const { js: beautifyJs } = jsBeautify;
 import type { ComputedStyleEntry, ScriptRecord } from "../schemas/capture";
 import { validateTargetUrl } from "../utils/url";
 
@@ -217,7 +220,8 @@ export async function extractDomAndCss(
     }
   }
 
-  // Save reference copies of page scripts (never executed in generated Next.js)
+  // Save reference copies of page scripts (never executed in generated Next.js).
+  // Scripts >= 5 KB are beautified so the agent can read them.
   const scripts: ScriptRecord[] = [];
   for (const raw of extracted.rawScripts) {
     const id = `script-${String(raw.index).padStart(3, "0")}`;
@@ -229,7 +233,17 @@ export async function extractDomAndCss(
         validateTargetUrl(raw.src, { allowPrivateNetwork });
         const res = await fetch(raw.src, { signal: AbortSignal.timeout(8000) });
         if (res.ok) {
-          content = await res.text();
+          const raw_js = await res.text();
+          // Beautify scripts >= 5 KB so the agent gets readable source.
+          content = raw_js.length >= 5_000
+            ? beautifyJs(raw_js, {
+                indent_size: 2,
+                max_preserve_newlines: 2,
+                wrap_line_length: 0,
+                end_with_newline: true,
+                jslint_happy: false,
+              })
+            : raw_js;
         }
       } catch {
         // Keep reference stub
