@@ -1,0 +1,228 @@
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { basename, join } from "node:path";
+import type { GeneratedComponent } from "../reconstruct/components";
+import { AssetsManifestSchema, CaptureMetadataSchema } from "../schemas/capture";
+import { GENERATOR_VERSION, SCHEMA_VERSION } from "../schemas/common";
+import {
+  YoinkManifestSchema,
+  type VerificationReport,
+  type YoinkManifest,
+} from "../schemas/manifest";
+import {
+  InteractionsArtifactSchema,
+  MotionArtifactSchema,
+  WebAnimationsArtifactSchema,
+} from "../schemas/profiler";
+import { buildCheckScript } from "./check-script";
+import { packageProjectZip } from "./zip";
+
+export interface HandoffOptions {
+  projectDir: string;
+  components: GeneratedComponent[];
+  verificationReport: VerificationReport | null;
+  skipZip?: boolean;
+}
+
+export interface HandoffResult {
+  manifest: YoinkManifest;
+  zipPath: string | null;
+}
+
+export async function generateHandoffAndPackage(
+  options: HandoffOptions,
+): Promise<HandoffResult> {
+  const captureDir = join(options.projectDir, "yoink", "capture");
+  const [metadataRaw, assetsRaw] = await Promise.all([
+    readFile(join(captureDir, "metadata.json"), "utf8"),
+    readFile(join(captureDir, "assets.json"), "utf8"),
+  ]);
+
+  const metadata = CaptureMetadataSchema.parse(JSON.parse(metadataRaw));
+  const assets = AssetsManifestSchema.parse(JSON.parse(assetsRaw));
+
+  const tryReadJson = async (relPath: string) => {
+    try {
+      return JSON.parse(await readFile(join(options.projectDir, relPath), "utf8"));
+    } catch {
+      return null;
+    }
+  };
+
+  const [rawInteractions, rawMotion, rawWebAnims] = await Promise.all([
+    tryReadJson("yoink/interactions.json"),
+    tryReadJson("yoink/motion.json"),
+    tryReadJson("yoink/web-animations.json"),
+  ]);
+
+  const interactions = rawInteractions ? InteractionsArtifactSchema.parse(rawInteractions) : null;
+  const motion = rawMotion ? MotionArtifactSchema.parse(rawMotion) : null;
+  const webAnims = rawWebAnims ? WebAnimationsArtifactSchema.parse(rawWebAnims) : null;
+
+  const modelAssets = assets.assets.filter((a) => !a.failed && a.category === "model");
+  const shaderAssets = assets.assets.filter((a) => !a.failed && a.category === "shader");
+  const webglSummaryMd =
+    metadata.stats.canvasCount > 0 || modelAssets.length > 0 || shaderAssets.length > 0
+      ? `\n- **3D / Canvas:** ${metadata.stats.canvasCount} \`<canvas>\` element(s), ${modelAssets.length} 3D model/envmap asset(s) (\`public/assets/models/\`), ${shaderAssets.length} shader(s) (\`public/assets/shaders/\`)`
+      : "";
+
+  const runtimeSummaryMd = [
+    `- **Recorded Interactions:** ${interactions ? interactions.interactions.length : 0} (\`yoink/interactions.json\`)`,
+    `- **CSS Transitions / Keyframes:** ${motion ? `${motion.cssTransitions.length} transitions, ${motion.cssKeyframes.length} @keyframes` : "0"} (\`yoink/motion.json\`)`,
+    `- **Web Animations API:** ${webAnims ? webAnims.animations.length : 0} (\`yoink/web-animations.json\`)`,
+  ].join("\n") + webglSummaryMd;
+
+  const componentListMd = options.components
+    .map((c) => `- \`components/${c.fileName}\` (\`${c.name}\`)`)
+    .join("\n");
+
+  const verificationSummaryMd = options.verificationReport
+    ? [
+        `- **Build Status:** ${options.verificationReport.buildSuccess ? "PASS" : "FAIL"}`,
+        ...options.verificationReport.viewports.map(
+          (v) =>
+            `- **${v.viewport} (${v.width}×${v.height}):** ${v.similarityPercent}% visual similarity ` +
+            `(orig height: ${v.originalDocumentHeight}px, rebuilt: ${v.reconstructedDocumentHeight}px, diff: \`${v.diffImagePath}\`)`,
+        ),
+      ].join("\n")
+    : "- Verification was skipped (`--skip-verify`).";
+
+  const agentsMd = `# AGENTS.md — Yoink Reconstruction Handoff
+
+## Reconstruction Context
+- **Source URL:** ${metadata.sourceUrl}
+- **Final URL:** ${metadata.finalUrl}
+- **Captured At:** ${metadata.capturedAt}
+- **Generator:** Yoink v${GENERATOR_VERSION}
+
+This Next.js App Router (TypeScript + Tailwind CSS v4) project was deterministically reconstructed from the rendered DOM, stylesheets, and mirrored assets of the target website.
+
+## Project Structure
+- \`app/layout.tsx\` — Root layout and page metadata
+- \`app/page.tsx\` — Home page assembling reconstructed sections
+- \`app/globals.css\` — Tailwind v4 import + reconstructed stylesheets with local asset URLs
+- \`components/\` — Extracted structural components:
+${componentListMd || "- (none)"}
+- \`public/assets/\` — Mirrored images, SVGs, and web fonts (${assets.stats.mirrored}/${assets.stats.total} mirrored)
+- \`yoink/\` — **Read-only capture evidence** (HTML, computed styles, reference screenshots, scripts, and visual diffs)
+
+## Styling & Assets
+- **Fonts detected:** ${metadata.fontFamilies.join(", ") || "none"}
+- **CSS Breakpoints:** ${metadata.breakpoints.map((b) => `${b}px`).join(", ") || "none"}
+- **Top Colors:** ${metadata.topColors.join(", ") || "none"}
+- Captured \`<script>\` tags were **stripped** from JSX for safety and saved as reference files in \`yoink/capture/scripts/\` (see \`yoink/capture/scripts/inventory.md\`).
+
+## Runtime Profiling Evidence
+${runtimeSummaryMd}
+
+## Verification Results
+${verificationSummaryMd}
+
+## Recommended Next Steps
+1. Inspect \`yoink/references/\` and \`yoink/reports/visual-diff/\` to spot any layout, hidden-reveal (\`opacity: 0\`), or \`<canvas>\` discrepancies.
+2. Check \`yoink/capture/scripts/inventory.md\` and rebuild interactive behaviors (dropdowns, modals, tabs, animations) as \`"use client"\` components using \`yoink/interactions.json\` and \`yoink/motion.json\`.
+3. Extract repeated UI patterns into reusable components and move hardcoded copy into structured data files.
+4. Run \`bun run build && bun run check\` after your edits to re-verify visual similarity and console errors.
+`;
+
+  const tourMd = `# Site Tour: ${metadata.title || metadata.sourceUrl}
+
+- **Source:** ${metadata.sourceUrl}
+- **Viewports Captured:** ${metadata.viewports.map((v) => `${v.name} (${v.width}×${v.height})`).join(", ")}
+- **DOM Nodes:** ${metadata.stats.domNodeCount}
+- **Stylesheets:** ${metadata.stats.stylesheetCount}
+- **Breakpoints:** ${metadata.breakpoints.map((b) => `${b}px`).join(", ") || "none detected"}
+- **Fonts:** ${metadata.fontFamilies.slice(0, 8).join(", ") || "system"}
+- **Top Colors:** ${metadata.topColors.join(", ") || "none"}
+- **Reference Scripts:** ${metadata.scripts.length} saved in \`yoink/capture/scripts/\`
+
+## Sections
+${options.components.map((c, i) => `${i + 1}. **${c.name}** (\`components/${c.fileName}\`)`).join("\n")}
+`;
+
+  const readmeMd = `# ${metadata.title || basename(options.projectDir)}
+
+Reconstructed from ${metadata.sourceUrl} using **Yoink** v${GENERATOR_VERSION}.
+
+## Getting Started
+
+\`\`\`bash
+bun install
+bun run dev
+\`\`\`
+
+Open [http://localhost:3739](http://localhost:3739) in your browser.
+
+See [AGENTS.md](./AGENTS.md) and [TOUR.md](./TOUR.md) for reconstruction details and verification reports.
+`;
+
+  const scriptsDir = join(options.projectDir, "yoink", "capture", "scripts");
+  const projectScriptsDir = join(options.projectDir, "scripts");
+  await mkdir(scriptsDir, { recursive: true });
+  await mkdir(projectScriptsDir, { recursive: true });
+
+  const classifyScript = (src: string | null): string => {
+    if (!src) return "site-inline";
+    if (/analytics|gtag|googletagmanager|segment|mixpanel|amplitude|cookiebot|recaptcha|hotjar|sentry/i.test(src)) {
+      return "third-party/analytics (usually skip)";
+    }
+    return "site-bundle / UI";
+  };
+
+  const scriptInventoryMd = [
+    `# Captured Scripts Inventory`,
+    ``,
+    `Total scripts captured: ${metadata.scripts.length}`,
+    ``,
+    `| ID | Kind | Category | Size | Source / Local Path |`,
+    `|---|---|---|---|---|`,
+    ...metadata.scripts.map(
+      (s) =>
+        `| ${s.id} | ${s.kind} | ${classifyScript(s.src)} | ${s.sizeBytes} B | ${s.src ?? s.localPath} |`,
+    ),
+    "",
+  ].join("\n");
+
+  await Promise.all([
+    writeFile(join(options.projectDir, "AGENTS.md"), agentsMd, "utf8"),
+    writeFile(join(options.projectDir, "TOUR.md"), tourMd, "utf8"),
+    writeFile(join(options.projectDir, "README.md"), readmeMd, "utf8"),
+    writeFile(join(scriptsDir, "inventory.md"), scriptInventoryMd, "utf8"),
+    writeFile(join(projectScriptsDir, "check.mjs"), buildCheckScript(), "utf8"),
+  ]);
+
+  const targetZip = options.skipZip ? null : `${options.projectDir}.zip`;
+
+  const manifest = YoinkManifestSchema.parse({
+    schemaVersion: SCHEMA_VERSION,
+    generatorVersion: GENERATOR_VERSION,
+    createdAt: new Date().toISOString(),
+    sourceUrl: metadata.sourceUrl,
+    outputDir: options.projectDir,
+    stages: {
+      capture: "completed",
+      reconstruct: "completed",
+      verify: options.verificationReport ? "completed" : "skipped",
+      handoff: "completed",
+    },
+    summary: {
+      componentsGenerated: options.components.length,
+      assetsMirrored: assets.stats.mirrored,
+      viewportsCaptured: metadata.viewports.map((v) => v.name),
+      zipPath: targetZip,
+    },
+  });
+
+  await writeFile(
+    join(options.projectDir, "yoink-manifest.json"),
+    JSON.stringify(manifest, null, 2),
+    "utf8",
+  );
+
+  let zipPath: string | null = null;
+  if (targetZip) {
+    const zipResult = await packageProjectZip(options.projectDir, targetZip);
+    zipPath = zipResult.zipPath;
+  }
+
+  return { manifest, zipPath };
+}

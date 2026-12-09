@@ -1,0 +1,246 @@
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { chromium } from "playwright";
+import {
+  CaptureMetadataSchema,
+  type AssetsManifest,
+  type CaptureMetadata,
+  type ScreenshotRecord,
+} from "../schemas/capture";
+import { GENERATOR_VERSION, SCHEMA_VERSION, type ViewportConfig } from "../schemas/common";
+import { logger } from "../utils/logger";
+import { validateTargetUrl } from "../utils/url";
+import { mirrorAssets } from "./assets";
+import { extractDomAndCss } from "./dom-css";
+import { waitForHydration } from "./hydrate";
+import { profileRuntime, type RuntimeProfileResult } from "../profiler";
+
+export interface CaptureOptions {
+  url: string;
+  outputDir: string;
+  viewports: ViewportConfig[];
+  timeoutMs: number;
+  stabilizationDelayMs: number;
+  allowPrivateNetwork?: boolean;
+}
+
+export interface CaptureResult {
+  metadata: CaptureMetadata;
+  assetsManifest: AssetsManifest;
+  runtimeProfile: RuntimeProfileResult;
+}
+
+export async function captureWebsite(options: CaptureOptions): Promise<CaptureResult> {
+  const startedAt = Date.now();
+  const validated = validateTargetUrl(options.url, {
+    allowPrivateNetwork: options.allowPrivateNetwork,
+  });
+
+  const captureDir = join(options.outputDir, "yoink", "capture");
+  const scriptsDir = join(captureDir, "scripts");
+  const referencesDir = join(options.outputDir, "yoink", "references");
+  const publicAssetsDir = join(options.outputDir, "public", "assets");
+
+  await mkdir(captureDir, { recursive: true });
+  await mkdir(referencesDir, { recursive: true });
+  await mkdir(publicAssetsDir, { recursive: true });
+
+  const consoleErrors: string[] = [];
+  const failedRequests: Array<{ url: string; method: string; reason: string }> = [];
+  const networkAssetUrls = new Set<string>();
+  const NETWORK_3D_EXT_RE = /\.(glb|gltf|bin|hdr|exr|ktx2|basis|glsl|vert|frag|wgsl)(\?|$)/i;
+
+  const browser = await chromium.launch({ headless: true });
+
+  try {
+    const primaryViewport = options.viewports[0] ?? {
+      name: "desktop",
+      width: 1440,
+      height: 900,
+    };
+
+    const context = await browser.newContext({
+      viewport: {
+        width: primaryViewport.width,
+        height: primaryViewport.height,
+      },
+    });
+
+    // Enforce SSRF protection on browser requests as well (NFR-004).
+    await context.route("**/*", (route) => {
+      const reqUrl = route.request().url();
+      if (reqUrl.startsWith("http://") || reqUrl.startsWith("https://")) {
+        try {
+          validateTargetUrl(reqUrl, {
+            allowPrivateNetwork: options.allowPrivateNetwork,
+          });
+        } catch {
+          failedRequests.push({
+            url: reqUrl,
+            method: route.request().method(),
+            reason: "Blocked private/local network request",
+          });
+          return route.abort("accessdenied");
+        }
+      }
+      return route.continue();
+    });
+
+    const page = await context.newPage();
+
+    page.on("console", (msg) => {
+      if (msg.type() === "error") {
+        consoleErrors.push(msg.text());
+      }
+    });
+    page.on("pageerror", (err) => {
+      consoleErrors.push(err.message);
+    });
+    page.on("requestfailed", (req) => {
+      failedRequests.push({
+        url: req.url(),
+        method: req.method(),
+        reason: req.failure()?.errorText ?? "unknown",
+      });
+    });
+    page.on("response", (res) => {
+      const resUrl = res.url();
+      if (res.ok() && NETWORK_3D_EXT_RE.test(resUrl)) {
+        networkAssetUrls.add(resUrl);
+      }
+    });
+
+    logger.info(`Navigating to ${validated.toString()}...`);
+    await page.goto(validated.toString(), {
+      waitUntil: "domcontentloaded",
+      timeout: options.timeoutMs,
+    });
+
+    logger.info("Waiting for hydration and lazy content...");
+    await waitForHydration(page, {
+      stabilizationDelayMs: options.stabilizationDelayMs,
+    });
+
+    logger.info("Extracting rendered DOM, styles, and scripts...");
+    const domCss = await extractDomAndCss(
+      page,
+      scriptsDir,
+      options.allowPrivateNetwork,
+    );
+
+    await writeFile(join(captureDir, "page.html"), domCss.html, "utf8");
+    await writeFile(join(captureDir, "stylesheets.css"), domCss.stylesheetsCss, "utf8");
+    await writeFile(
+      join(captureDir, "computed-styles.json"),
+      JSON.stringify(domCss.computedStyles, null, 2),
+      "utf8",
+    );
+
+    logger.info("Mirroring visual assets and fonts...");
+    const assetsManifest = await mirrorAssets(page, {
+      sourceUrl: page.url(),
+      publicAssetsDir,
+      extraUrls: Array.from(networkAssetUrls),
+      allowPrivateNetwork: options.allowPrivateNetwork,
+    });
+    await writeFile(
+      join(captureDir, "assets.json"),
+      JSON.stringify(assetsManifest, null, 2),
+      "utf8",
+    );
+
+    logger.info("Capturing reference screenshots across viewports...");
+    const screenshots: ScreenshotRecord[] = [];
+    for (const vp of options.viewports) {
+      await page.setViewportSize({ width: vp.width, height: vp.height });
+      await page.waitForTimeout(250);
+
+      const documentHeight = await page.evaluate(() =>
+        Math.max(
+          document.body?.scrollHeight ?? 0,
+          document.documentElement?.scrollHeight ?? 0,
+        ),
+      );
+
+      const viewportRel = `yoink/references/${vp.name}.png`;
+      const fullPageRel = `yoink/references/${vp.name}-full.png`;
+
+      const safeScreenshot = async (outPath: string, fullPage: boolean) => {
+        try {
+          await page.screenshot({
+            path: outPath,
+            fullPage,
+            animations: "disabled",
+            timeout: 25000,
+          });
+        } catch (err) {
+          logger.warn(
+            `Standard screenshot timed out for ${vp.name} (${fullPage ? "full" : "viewport"}); falling back to CDP capture.`,
+          );
+          const cdp = await context.newCDPSession(page);
+          try {
+            const { data } = await cdp.send("Page.captureScreenshot", {
+              format: "png",
+              captureBeyondViewport: fullPage,
+            });
+            await writeFile(outPath, Buffer.from(data, "base64"));
+          } finally {
+            await cdp.detach().catch(() => {});
+          }
+        }
+      };
+
+      await safeScreenshot(join(options.outputDir, viewportRel), false);
+      await safeScreenshot(join(options.outputDir, fullPageRel), true);
+
+      screenshots.push({
+        viewport: vp.name,
+        width: vp.width,
+        height: vp.height,
+        viewportPath: viewportRel,
+        fullPagePath: fullPageRel,
+        documentHeight,
+      });
+    }
+
+    logger.info("Profiling runtime interactions and animations...");
+    const runtimeProfile = await profileRuntime(page, options.outputDir, page.url());
+
+    const metadata = CaptureMetadataSchema.parse({
+      schemaVersion: SCHEMA_VERSION,
+      generatorVersion: GENERATOR_VERSION,
+      capturedAt: new Date().toISOString(),
+      sourceUrl: validated.toString(),
+      finalUrl: page.url(),
+      title: domCss.title,
+      lang: domCss.lang,
+      viewports: options.viewports,
+      screenshots,
+      consoleErrors,
+      failedRequests,
+      cssVariables: domCss.cssVariables,
+      fontFamilies: domCss.fontFamilies,
+      breakpoints: domCss.breakpoints,
+      topColors: domCss.topColors,
+      scripts: domCss.scripts,
+      stats: {
+        domNodeCount: domCss.domNodeCount,
+        canvasCount: domCss.canvasCount,
+        stylesheetCount: domCss.stylesheetCount,
+        computedStyleCount: domCss.computedStyles.length,
+        assetCount: assetsManifest.stats.mirrored,
+        durationMs: Date.now() - startedAt,
+      },
+    });
+
+    await writeFile(
+      join(captureDir, "metadata.json"),
+      JSON.stringify(metadata, null, 2),
+      "utf8",
+    );
+
+    return { metadata, assetsManifest, runtimeProfile };
+  } finally {
+    await browser.close();
+  }
+}

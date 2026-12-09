@@ -1,0 +1,13 @@
+node_modules/
+dist/
+captures/
+yoink-output/
+.yoink/
+*.zip
+.DS_Store
+
+# Test run outputs and reference ZIPs (use test-runs/ and reference-zips/ folders)
+test-runs/*
+!test-runs/README.md
+reference-zips/*
+!reference-zips/README.md

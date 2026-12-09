@@ -1,0 +1,113 @@
+import { z } from "zod";
+import { SCHEMA_VERSION, ViewportConfigSchema } from "./common";
+
+export const AssetCategorySchema = z.enum([
+  "image",
+  "svg",
+  "font",
+  "video",
+  "icon",
+  "model",
+  "shader",
+  "stylesheet",
+  "other",
+]);
+export type AssetCategory = z.infer<typeof AssetCategorySchema>;
+
+export const AssetRecordSchema = z.object({
+  id: z.string().min(1),
+  originalUrl: z.string().min(1),
+  localPath: z.string().nullable(),
+  mimeType: z.string().nullable(),
+  category: AssetCategorySchema,
+  sizeBytes: z.number().int().nonnegative(),
+  width: z.number().int().positive().nullable().optional(),
+  height: z.number().int().positive().nullable().optional(),
+  sha256: z.string().nullable(),
+  failed: z.boolean().default(false),
+  error: z.string().nullable().optional(),
+});
+export type AssetRecord = z.infer<typeof AssetRecordSchema>;
+
+export const AssetsManifestSchema = z.object({
+  schemaVersion: z.string().default(SCHEMA_VERSION),
+  capturedAt: z.string().datetime(),
+  sourceUrl: z.string().url(),
+  assets: z.array(AssetRecordSchema),
+  stats: z.object({
+    total: z.number().int().nonnegative(),
+    mirrored: z.number().int().nonnegative(),
+    failed: z.number().int().nonnegative(),
+    totalBytes: z.number().int().nonnegative(),
+  }),
+});
+export type AssetsManifest = z.infer<typeof AssetsManifestSchema>;
+
+export const ScreenshotRecordSchema = z.object({
+  viewport: z.string().min(1),
+  width: z.number().int().positive(),
+  height: z.number().int().positive(),
+  fullPagePath: z.string().min(1),
+  viewportPath: z.string().min(1),
+  documentHeight: z.number().int().nonnegative(),
+});
+export type ScreenshotRecord = z.infer<typeof ScreenshotRecordSchema>;
+
+export const BoundingBoxSchema = z.object({
+  x: z.number(),
+  y: z.number(),
+  width: z.number(),
+  height: z.number(),
+});
+
+export const ComputedStyleEntrySchema = z.object({
+  yoinkId: z.string().min(1),
+  tagName: z.string().min(1),
+  selector: z.string().min(1),
+  boundingBox: BoundingBoxSchema,
+  styles: z.record(z.string(), z.string()),
+});
+export type ComputedStyleEntry = z.infer<typeof ComputedStyleEntrySchema>;
+
+export const ScriptRecordSchema = z.object({
+  id: z.string().min(1),
+  kind: z.enum(["inline", "external"]),
+  src: z.string().nullable(),
+  localPath: z.string().min(1),
+  sizeBytes: z.number().int().nonnegative(),
+});
+export type ScriptRecord = z.infer<typeof ScriptRecordSchema>;
+
+export const CaptureMetadataSchema = z.object({
+  schemaVersion: z.string().default(SCHEMA_VERSION),
+  generatorVersion: z.string(),
+  capturedAt: z.string().datetime(),
+  sourceUrl: z.string().url(),
+  finalUrl: z.string().url(),
+  title: z.string(),
+  lang: z.string().default("en"),
+  viewports: z.array(ViewportConfigSchema),
+  screenshots: z.array(ScreenshotRecordSchema),
+  consoleErrors: z.array(z.string()),
+  failedRequests: z.array(
+    z.object({
+      url: z.string(),
+      method: z.string(),
+      reason: z.string(),
+    }),
+  ),
+  cssVariables: z.record(z.string(), z.string()),
+  fontFamilies: z.array(z.string()),
+  breakpoints: z.array(z.number().int().positive()),
+  topColors: z.array(z.string()),
+  scripts: z.array(ScriptRecordSchema),
+  stats: z.object({
+    domNodeCount: z.number().int().nonnegative(),
+    canvasCount: z.number().int().nonnegative().default(0),
+    stylesheetCount: z.number().int().nonnegative(),
+    computedStyleCount: z.number().int().nonnegative(),
+    assetCount: z.number().int().nonnegative(),
+    durationMs: z.number().int().nonnegative(),
+  }),
+});
+export type CaptureMetadata = z.infer<typeof CaptureMetadataSchema>;

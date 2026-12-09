@@ -1,0 +1,30 @@
+{
+  "name": "yoink",
+  "version": "0.1.0",
+  "description": "Local-first website reconstruction CLI that transforms an existing website into a runnable Next.js application.",
+  "type": "module",
+  "bin": {
+    "yoink": "./src/cli/index.ts"
+  },
+  "scripts": {
+    "dev": "bun run src/cli/index.ts",
+    "build": "bun build src/cli/index.ts --outdir dist --target node",
+    "typecheck": "tsc --noEmit",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "commander": "^13.1.0",
+    "jszip": "^3.10.1",
+    "parse5": "^7.2.1",
+    "pixelmatch": "^7.1.0",
+    "playwright": "^1.51.1",
+    "sharp": "^0.33.5",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "@types/node": "^22.13.10",
+    "@types/pixelmatch": "^5.2.6",
+    "typescript": "^5.8.2"
+  }
+}
