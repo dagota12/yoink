@@ -107,6 +107,7 @@ export const CaptureMetadataSchema = z.object({
     stylesheetCount: z.number().int().nonnegative(),
     computedStyleCount: z.number().int().nonnegative(),
     assetCount: z.number().int().nonnegative(),
+    shaderCount: z.number().int().nonnegative().default(0),
     durationMs: z.number().int().nonnegative(),
   }),
 });

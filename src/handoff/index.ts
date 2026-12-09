@@ -60,9 +60,10 @@ export async function generateHandoffAndPackage(
 
   const modelAssets = assets.assets.filter((a) => !a.failed && a.category === "model");
   const shaderAssets = assets.assets.filter((a) => !a.failed && a.category === "shader");
+  const extractedShaderCount = (metadata.stats as { shaderCount?: number }).shaderCount ?? 0;
   const webglSummaryMd =
-    metadata.stats.canvasCount > 0 || modelAssets.length > 0 || shaderAssets.length > 0
-      ? `\n- **3D / Canvas:** ${metadata.stats.canvasCount} \`<canvas>\` element(s), ${modelAssets.length} 3D model/envmap asset(s) (\`public/assets/models/\`), ${shaderAssets.length} shader(s) (\`public/assets/shaders/\`)`
+    metadata.stats.canvasCount > 0 || modelAssets.length > 0 || shaderAssets.length > 0 || extractedShaderCount > 0
+      ? `\n- **3D / Canvas:** ${metadata.stats.canvasCount} \`<canvas>\` element(s), ${modelAssets.length} 3D model/envmap asset(s) (\`public/assets/models/\`), ${extractedShaderCount} GLSL shader(s) extracted from JS bundle (\`yoink/capture/shaders/\`)`
       : "";
 
   const runtimeSummaryMd = [

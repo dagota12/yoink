@@ -13,6 +13,7 @@ import { validateTargetUrl } from "../utils/url";
 import { extractUrlsFromCss, extractUrlsFromJs, mirrorAssets, rewriteCssUrls } from "./assets";
 import { extractDomAndCss } from "./dom-css";
 import { waitForHydration } from "./hydrate";
+import { extractAndSaveShaders } from "./shaders";
 import { profileRuntime, type RuntimeProfileResult } from "../profiler";
 
 export interface CaptureOptions {
@@ -154,6 +155,18 @@ export async function captureWebsite(options: CaptureOptions): Promise<CaptureRe
       }
     }
 
+    // 3. Extract GLSL shaders from JS bundles into yoink/capture/shaders/
+    logger.info("Extracting GLSL shaders from scripts...");
+    const shadersArtifact = await extractAndSaveShaders(domCss.scripts, options.outputDir);
+    if (shadersArtifact.count > 0) {
+      await writeFile(
+        join(captureDir, "shaders.json"),
+        JSON.stringify(shadersArtifact, null, 2),
+        "utf8",
+      );
+      logger.info(`Extracted ${shadersArtifact.count} shader(s) to yoink/capture/shaders/`);
+    }
+
     logger.info("Mirroring visual assets and fonts...");
     const { manifest: assetsManifest, urlMap } = await mirrorAssets(page, {
       sourceUrl: page.url(),
@@ -255,6 +268,7 @@ export async function captureWebsite(options: CaptureOptions): Promise<CaptureRe
         stylesheetCount: domCss.stylesheetCount,
         computedStyleCount: domCss.computedStyles.length,
         assetCount: assetsManifest.stats.mirrored,
+        shaderCount: shadersArtifact.count,
         durationMs: Date.now() - startedAt,
       },
     });
