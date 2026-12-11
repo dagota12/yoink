@@ -32,7 +32,7 @@ async function getFreePort(): Promise<number> {
 }
 
 const INSTALL_TIMEOUT_MS = 180_000;
-const BUILD_TIMEOUT_MS = 300_000;
+const BUILD_TIMEOUT_MS = 600_000;
 
 /** Kill a child and everything it spawned (children are started detached as their own process group). */
 function killTree(child: ChildProcess, signal: NodeJS.Signals = "SIGTERM"): void {
@@ -58,20 +58,26 @@ async function runCommand(
     const child = spawn(cmd, args, { cwd, stdio: ["ignore", "pipe", "pipe"], detached: true });
     let output = "";
     let timedOut = false;
+    let settled = false;
+    const finish = (code: number) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ code, output, timedOut });
+    };
     const timer = setTimeout(() => {
       timedOut = true;
       killTree(child, "SIGKILL");
+      // Don't wait for 'close': orphaned grandchildren can keep the pipes open indefinitely.
+      setTimeout(() => finish(1), 2_000);
     }, timeoutMs);
     child.stdout.on("data", (d) => (output += d.toString()));
     child.stderr.on("data", (d) => (output += d.toString()));
     child.on("error", (err) => {
-      clearTimeout(timer);
-      resolve({ code: 1, output: output + String(err), timedOut });
+      output += String(err);
+      finish(1);
     });
-    child.on("close", (code) => {
-      clearTimeout(timer);
-      resolve({ code: code ?? 1, output, timedOut });
-    });
+    child.on("close", (code) => finish(code ?? 1));
   });
 }
 
