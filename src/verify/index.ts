@@ -1,7 +1,9 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { existsSync, readdirSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
-import { join } from "node:path";
+import { homedir } from "node:os";
+import { delimiter, join } from "node:path";
 import { chromium } from "playwright";
 import { CaptureMetadataSchema } from "../schemas/capture";
 import { SCHEMA_VERSION } from "../schemas/common";
@@ -29,14 +31,80 @@ async function getFreePort(): Promise<number> {
   });
 }
 
-async function runCommand(cmd: string, args: string[], cwd: string): Promise<{ code: number; output: string }> {
+const INSTALL_TIMEOUT_MS = 180_000;
+const BUILD_TIMEOUT_MS = 300_000;
+
+/** Kill a child and everything it spawned (children are started detached as their own process group). */
+function killTree(child: ChildProcess, signal: NodeJS.Signals = "SIGTERM"): void {
+  if (child.pid === undefined) return;
+  try {
+    process.kill(-child.pid, signal);
+  } catch {
+    try {
+      child.kill(signal);
+    } catch {
+      // already gone
+    }
+  }
+}
+
+async function runCommand(
+  cmd: string,
+  args: string[],
+  cwd: string,
+  timeoutMs: number,
+): Promise<{ code: number; output: string; timedOut: boolean }> {
   return new Promise((resolve) => {
-    const child = spawn(cmd, args, { cwd, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(cmd, args, { cwd, stdio: ["ignore", "pipe", "pipe"], detached: true });
     let output = "";
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      killTree(child, "SIGKILL");
+    }, timeoutMs);
     child.stdout.on("data", (d) => (output += d.toString()));
     child.stderr.on("data", (d) => (output += d.toString()));
-    child.on("close", (code) => resolve({ code: code ?? 1, output }));
+    child.on("error", (err) => {
+      clearTimeout(timer);
+      resolve({ code: 1, output: output + String(err), timedOut });
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      resolve({ code: code ?? 1, output, timedOut });
+    });
   });
+}
+
+/** Keep the start of the error (that's where Next prints it), with long lines clipped. */
+function summarizeBuildFailure(output: string): string {
+  const clipped = output
+    .split("\n")
+    .map((l) => (l.length > 240 ? l.slice(0, 240) + "…" : l))
+    .join("\n");
+  const at = clipped.search(/Failed to compile|Error:|error TS|Type error/);
+  return clipped.slice(at >= 0 ? at : 0).slice(0, 2000);
+}
+
+/**
+ * Locate a Node.js binary. Generated Next.js projects must be built with Node, not Bun
+ * (Bun hits a CommonJS wrapper bug during page data collection and can hang).
+ */
+function findNode(): string | null {
+  for (const dir of (process.env.PATH ?? "").split(delimiter)) {
+    const candidate = join(dir, "node");
+    if (dir && existsSync(candidate)) return candidate;
+  }
+  const nvmRoot = join(homedir(), ".nvm", "versions", "node");
+  try {
+    const versions = readdirSync(nvmRoot).sort().reverse();
+    for (const v of versions) {
+      const candidate = join(nvmRoot, v, "bin", "node");
+      if (existsSync(candidate)) return candidate;
+    }
+  } catch {
+    // no nvm
+  }
+  return null;
 }
 
 async function waitForHttpReady(url: string, timeoutMs = 20000): Promise<void> {
@@ -76,18 +144,35 @@ export async function verifyProject(
 
   if (!options.skipInstall) {
     logger.info("Installing generated project dependencies with bun...");
-    const installRes = await runCommand("bun", ["install"], projectDir);
+    const installRes = await runCommand("bun", ["install"], projectDir, INSTALL_TIMEOUT_MS);
     if (installRes.code !== 0) {
-      runtimeErrors.push(`bun install failed:\n${installRes.output.slice(-1000)}`);
+      runtimeErrors.push(
+        installRes.timedOut
+          ? `bun install timed out after ${INSTALL_TIMEOUT_MS / 1000}s`
+          : `bun install failed:\n${installRes.output.slice(-1000)}`,
+      );
     }
   }
 
-  logger.info("Building generated Next.js application...");
-  const buildRes = await runCommand("bun", ["run", "build"], projectDir);
+  const nodeBin = findNode();
+  const nextBin = join(projectDir, "node_modules", "next", "dist", "bin", "next");
+  const useNode = nodeBin !== null && existsSync(nextBin);
+  if (!useNode) {
+    logger.warn("Node.js not found; falling back to Bun for build/start (may hang on some sites).");
+  }
+
+  logger.info(`Building generated Next.js application with ${useNode ? "Node" : "Bun"}...`);
+  const buildRes = useNode
+    ? await runCommand(nodeBin!, [nextBin, "build"], projectDir, BUILD_TIMEOUT_MS)
+    : await runCommand("bun", ["run", "build"], projectDir, BUILD_TIMEOUT_MS);
   const buildSuccess = buildRes.code === 0;
 
   if (!buildSuccess) {
-    runtimeErrors.push(`next build failed:\n${buildRes.output.slice(-1500)}`);
+    runtimeErrors.push(
+      buildRes.timedOut
+        ? `next build timed out after ${BUILD_TIMEOUT_MS / 1000}s`
+        : `next build failed:\n${summarizeBuildFailure(buildRes.output)}`,
+    );
     const report = VerificationReportSchema.parse({
       schemaVersion: SCHEMA_VERSION,
       verifiedAt: new Date().toISOString(),
@@ -113,10 +198,18 @@ export async function verifyProject(
 
   try {
     logger.info(`Starting Next.js server on ${baseUrl}...`);
-    serverProc = spawn("bun", ["run", "start", "--", "-p", String(port)], {
+    const startCmd = useNode ? nodeBin! : "bun";
+    const startArgs = useNode
+      ? [nextBin, "start", "-p", String(port)]
+      : ["run", "start", "--", "-p", String(port)];
+    serverProc = spawn(startCmd, startArgs, {
       cwd: projectDir,
       stdio: ["ignore", "pipe", "pipe"],
+      detached: true,
     });
+    // Drain output so the child never blocks on a full pipe.
+    serverProc.stdout?.resume();
+    serverProc.stderr?.resume();
 
     await waitForHttpReady(baseUrl);
 
@@ -185,9 +278,7 @@ export async function verifyProject(
       await browser.close();
     }
   } finally {
-    if (serverProc && !serverProc.killed) {
-      serverProc.kill("SIGTERM");
-    }
+    if (serverProc) killTree(serverProc, "SIGTERM");
   }
 
   if (consoleErrors.length > 0) {
