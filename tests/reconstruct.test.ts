@@ -1,9 +1,21 @@
 import { describe, expect, test } from "bun:test";
 import { extractRootAttributes, findBodyElement, elementToJsx, styleStringToJsxObject } from "../src/reconstruct/html-to-jsx";
 import { extractComponentsFromBody } from "../src/reconstruct/components";
-import { buildCapturedSiteCss, buildGlobalsCss } from "../src/reconstruct/css";
+import { buildCapturedSiteCss, buildGlobalsCss, findShadowedThemeVars } from "../src/reconstruct/css";
 
 describe("reconstruction engine", () => {
+  test("neutralizes Tailwind theme vars the captured CSS uses but does not define", () => {
+    const css = `a { margin-top: var(--spacing, 1.5em); color: var(--color-ink); }
+      :root { --color-ink: #111; } b { width: var(--my-own, 1px); }`;
+    expect(findShadowedThemeVars(css)).toEqual(["--spacing"]);
+    expect(buildGlobalsCss(css)).toContain("--spacing: initial;");
+    expect(buildGlobalsCss("a{}")).not.toContain("initial");
+    // a local (non-root) definition does not count as defined
+    expect(
+      findShadowedThemeVars(`.x > * + * { margin-top: var(--spacing, 1em); } .sig { --spacing: 2em; }`),
+    ).toEqual(["--spacing"]);
+  });
+
   test("keeps visible spaces between inline siblings and around text", () => {
     const html = `<!doctype html><html><body><h1><span>Where</span> <span>your</span>
       <span>plan</span></h1><p>Hello <b>world</b> again</p><div><div>a</div>

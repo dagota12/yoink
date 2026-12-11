@@ -52,7 +52,7 @@ export async function reconstructProject(outputDir: string): Promise<Reconstruct
   }
 
   // Write app/globals.css (Tailwind only) and app/captured-site.css (site styles)
-  await writeFile(join(appDir, "globals.css"), buildGlobalsCss(), "utf8");
+  await writeFile(join(appDir, "globals.css"), buildGlobalsCss(rawCss), "utf8");
   const capturedCss = buildCapturedSiteCss(rawCss, metadata.finalUrl, assetMap);
   await writeFile(join(appDir, "captured-site.css"), capturedCss, "utf8");
 
