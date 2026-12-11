@@ -240,6 +240,18 @@ export function styleStringToJsxObject(styleStr: string): string {
   return hasCustomProp ? `${obj} as CSSProperties` : obj;
 }
 
+const INLINE_TAGS = new Set([
+  "a", "abbr", "b", "bdi", "bdo", "button", "cite", "code", "data", "dfn", "em", "i", "img",
+  "input", "kbd", "label", "mark", "q", "s", "samp", "select", "small", "span", "strong",
+  "sub", "sup", "svg", "time", "u", "var", "br", "wbr",
+]);
+
+/** True for a text node with content, or an element that normally flows inline. */
+function isInlineish(node: Node): boolean {
+  if (isTextNode(node)) return node.value.trim().length > 0;
+  return isElement(node) && INLINE_TAGS.has(node.tagName.toLowerCase());
+}
+
 function escapeJsxText(text: string): string {
   return text
     .replace(/&/g, "&amp;")
@@ -261,17 +273,12 @@ function isValidAttrName(name: string): boolean {
   return /^[a-zA-Z_:][a-zA-Z0-9_.:-]*$/.test(name);
 }
 
-export function elementToJsx(
+function elementAttrsToJsx(
   el: Element,
+  tag: string,
   baseUrl: string,
   assetMap: AssetUrlMap,
-  indent = 2,
-): string {
-  const rawTag = el.tagName.toLowerCase();
-  if (SKIP_ELEMENTS.has(rawTag)) return "";
-  const tag = SVG_TAG_MAP[rawTag] ?? rawTag;
-
-  const pad = " ".repeat(indent);
+): string[] {
   const attrs: string[] = [];
 
   for (const attr of el.attrs) {
@@ -318,6 +325,48 @@ export function elementToJsx(
     attrs.push(`${jsxName}={${JSON.stringify(val)}}`);
   }
 
+  return attrs;
+}
+
+/** JSX attribute strings for the captured <html> and <body> elements (used by app/layout.tsx). */
+export function extractRootAttributes(
+  html: string,
+  baseUrl: string,
+  assetMap: AssetUrlMap,
+): { html: string[]; body: string[] } {
+  const doc = parse(html);
+  const result = { html: [] as string[], body: [] as string[] };
+  const stack: Node[] = [...doc.childNodes];
+  while (stack.length > 0) {
+    const node = stack.shift()!;
+    if (!isElement(node)) continue;
+    const t = node.tagName.toLowerCase();
+    if (t === "html") {
+      // lang is emitted separately from capture metadata.
+      const clone = { ...node, attrs: node.attrs.filter((a) => a.name.toLowerCase() !== "lang") };
+      result.html = elementAttrsToJsx(clone, t, baseUrl, assetMap);
+      stack.push(...node.childNodes);
+    } else if (t === "body") {
+      result.body = elementAttrsToJsx(node, t, baseUrl, assetMap);
+      break;
+    }
+  }
+  return result;
+}
+
+export function elementToJsx(
+  el: Element,
+  baseUrl: string,
+  assetMap: AssetUrlMap,
+  indent = 2,
+): string {
+  const rawTag = el.tagName.toLowerCase();
+  if (SKIP_ELEMENTS.has(rawTag)) return "";
+  const tag = SVG_TAG_MAP[rawTag] ?? rawTag;
+
+  const pad = " ".repeat(indent);
+  const attrs = elementAttrsToJsx(el, tag, baseUrl, assetMap);
+
   const attrStr = attrs.length > 0 ? " " + attrs.join(" ") : "";
 
   if (VOID_ELEMENTS.has(tag)) {
@@ -325,11 +374,22 @@ export function elementToJsx(
   }
 
   const childLines: string[] = [];
-  for (const child of el.childNodes) {
+  const kids = el.childNodes;
+  const spacePad = " ".repeat(indent + 2);
+  // JSX trims whitespace at line edges, but in HTML a space between inline siblings is visible
+  // ("Where</span> <span>your" must not become "Whereyour"). Re-emit it explicitly.
+  for (let i = 0; i < kids.length; i++) {
+    const child = kids[i]!;
     if (isTextNode(child)) {
       const value = child.value;
+      const prev = kids[i - 1];
+      const next = kids[i + 1];
       if (value.trim().length > 0) {
-        childLines.push(`${" ".repeat(indent + 2)}${escapeJsxText(value)}`);
+        if (prev && /^\s/.test(value)) childLines.push(`${spacePad}{" "}`);
+        childLines.push(`${spacePad}${escapeJsxText(value)}`);
+        if (next && /\s$/.test(value)) childLines.push(`${spacePad}{" "}`);
+      } else if (prev && next && isInlineish(prev) && isInlineish(next)) {
+        childLines.push(`${spacePad}{" "}`);
       }
     } else if (isElement(child)) {
       const rendered = elementToJsx(child, baseUrl, assetMap, indent + 2);

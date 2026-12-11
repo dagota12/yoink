@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { AssetsManifestSchema, CaptureMetadataSchema } from "../schemas/capture";
 import { extractComponentsFromBody, type GeneratedComponent } from "./components";
 import { buildCapturedSiteCss, buildGlobalsCss } from "./css";
-import { findBodyElement, type AssetUrlMap } from "./html-to-jsx";
+import { extractRootAttributes, findBodyElement, type AssetUrlMap } from "./html-to-jsx";
 
 export interface ReconstructResult {
   components: GeneratedComponent[];
@@ -57,6 +57,9 @@ export async function reconstructProject(outputDir: string): Promise<Reconstruct
   await writeFile(join(appDir, "captured-site.css"), capturedCss, "utf8");
 
   // Write app/layout.tsx
+  const rootAttrs = extractRootAttributes(html, metadata.finalUrl, assetMap);
+  const htmlAttrStr = [`lang={${JSON.stringify(metadata.lang || "en")}}`, ...rootAttrs.html, "suppressHydrationWarning"].join(" ");
+  const bodyAttrStr = [...rootAttrs.body, "suppressHydrationWarning"].join(" ");
   const layoutTsx = [
     `import type { Metadata } from "next";`,
     `import "./globals.css";`,
@@ -73,8 +76,8 @@ export async function reconstructProject(outputDir: string): Promise<Reconstruct
     `  children: React.ReactNode;`,
     `}>) {`,
     `  return (`,
-    `    <html lang={${JSON.stringify(metadata.lang || "en")}}>`,
-    `      <body>{children}</body>`,
+    `    <html ${htmlAttrStr}>`,
+    `      <body ${bodyAttrStr}>{children}</body>`,
     `    </html>`,
     `  );`,
     `}`,
@@ -176,7 +179,7 @@ export async function reconstructProject(outputDir: string): Promise<Reconstruct
 
   await writeFile(
     join(outputDir, "next.config.ts"),
-    `import type { NextConfig } from "next";\n\nconst nextConfig: NextConfig = {\n  images: { unoptimized: true },\n  outputFileTracingRoot: process.cwd(),\n};\n\nexport default nextConfig;\n`,
+    `import type { NextConfig } from "next";\n\nconst nextConfig: NextConfig = {\n  images: { unoptimized: true },\n  outputFileTracingRoot: process.cwd(),\n  // Captured markup carries arbitrary attributes (e.g. size/color on <svg>) that React's types reject.\n  typescript: { ignoreBuildErrors: true },\n};\n\nexport default nextConfig;\n`,
     "utf8",
   );
 

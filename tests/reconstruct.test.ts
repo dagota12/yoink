@@ -1,9 +1,34 @@
 import { describe, expect, test } from "bun:test";
-import { findBodyElement, elementToJsx, styleStringToJsxObject } from "../src/reconstruct/html-to-jsx";
+import { extractRootAttributes, findBodyElement, elementToJsx, styleStringToJsxObject } from "../src/reconstruct/html-to-jsx";
 import { extractComponentsFromBody } from "../src/reconstruct/components";
 import { buildCapturedSiteCss, buildGlobalsCss } from "../src/reconstruct/css";
 
 describe("reconstruction engine", () => {
+  test("keeps visible spaces between inline siblings and around text", () => {
+    const html = `<!doctype html><html><body><h1><span>Where</span> <span>your</span>
+      <span>plan</span></h1><p>Hello <b>world</b> again</p><div><div>a</div>
+      <div>b</div></div></body></html>`;
+    const body = findBodyElement(html)!;
+    const jsx = elementToJsx(body, "https://example.com", {});
+    const h1 = jsx.slice(jsx.indexOf("<h1"), jsx.indexOf("</h1>"));
+    expect(h1.match(/\{" "\}/g)?.length).toBe(2);
+    const p = jsx.slice(jsx.indexOf("<p"), jsx.indexOf("</p>"));
+    expect(p.match(/\{" "\}/g)?.length).toBe(2);
+    const blocks = jsx.slice(jsx.indexOf("<div>"));
+    expect(blocks).not.toContain('{" "}');
+  });
+
+  test("extracts <html> and <body> attributes for the root layout", () => {
+    const html = `<!doctype html><html lang="en" data-theme="dark" class="js" style="color-scheme: dark;" onclick="x()"><body class="antialiased"></body></html>`;
+    const attrs = extractRootAttributes(html, "https://example.com", {});
+    expect(attrs.html).toContain('data-theme={"dark"}');
+    expect(attrs.html).toContain('className={"js"}');
+    expect(attrs.html.some((a) => a.startsWith("style="))).toBe(true);
+    expect(attrs.html.some((a) => a.startsWith("lang"))).toBe(false);
+    expect(attrs.html.some((a) => a.toLowerCase().startsWith("onclick"))).toBe(false);
+    expect(attrs.body).toContain('className={"antialiased"}');
+  });
+
   test("converts inline styles to JSX object", () => {
     expect(styleStringToJsxObject("background-color: #fff; font-size: 16px; --x: 1")).toBe(
       '{ "backgroundColor": "#fff", "fontSize": "16px", "--x": "1" } as CSSProperties',
