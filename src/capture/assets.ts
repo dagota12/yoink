@@ -146,6 +146,25 @@ export function extractUrlsFromGltf(buffer: Buffer, baseUrl: string): string[] {
  * Grep a JS bundle for string literals that look like relative asset paths.
  * Only picks up paths with known asset extensions to minimise false positives.
  */
+const DYNAMIC_EXT =
+  "(?:glb|gltf|hdr|exr|ktx2|basis|png|jpg|jpeg|webp|avif|gif|svg|woff2|woff|ttf|otf|mp4|webm|mp3|ogg|bin|json)";
+
+/**
+ * Finds asset paths that JS builds at runtime (`"dir/name_" + id + ".jpg"` or a template
+ * literal). These cannot be resolved statically, so they are reported with `*` for the variable.
+ */
+export function extractDynamicAssetPatterns(js: string): string[] {
+  const found = new Set<string>();
+  const concat = new RegExp(
+    `["']([^"'\\s]*\\/[^"'\\s]*)["']\\s*\\+\\s*[\\w$.\\[\\]]+\\s*\\+\\s*["']([^"'\\s]*\\.${DYNAMIC_EXT})["']`,
+    "gi",
+  );
+  for (const m of js.matchAll(concat)) found.add(`${m[1]}*${m[2]}`);
+  const template = new RegExp(`\`([^\`\\s]*\\/[^\`\\s]*\\$\\{[^}\`]+\\}[^\`\\s]*\\.${DYNAMIC_EXT})\``, "gi");
+  for (const m of js.matchAll(template)) found.add(m[1]!.replace(/\$\{[^}]+\}/g, "*"));
+  return [...found].sort();
+}
+
 export function extractUrlsFromJs(js: string, baseUrl: string): string[] {
   const ASSET_PATH_RE = /["'`]([^"'`\s]*\.(?:glb|gltf|hdr|exr|ktx2|basis|png|jpg|jpeg|webp|avif|gif|svg|woff2|woff|ttf|otf|mp4|webm|bin|vert|frag|glsl|wgsl))["'`]/gi;
   const urls: string[] = [];
@@ -153,6 +172,8 @@ export function extractUrlsFromJs(js: string, baseUrl: string): string[] {
   while ((m = ASSET_PATH_RE.exec(js)) !== null) {
     const path = m[1];
     if (!path) continue;
+    // A bare ".png" / "dir/.glb" is the tail of a concatenated path, not a file.
+    if (/(^|\/)\.[a-z0-9]+$/i.test(path)) continue;
     try {
       urls.push(new URL(path, baseUrl).toString());
     } catch {

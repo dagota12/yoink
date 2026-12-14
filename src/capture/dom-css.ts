@@ -21,6 +21,8 @@ export interface DomCssExtractionResult {
   breakpoints: number[];
   topColors: string[];
   scripts: ScriptRecord[];
+  failedStylesheets: Array<{ url: string; reason: string }>;
+  fullscreenCanvas: boolean;
 }
 
 const TRACKED_CSS_PROPS = [
@@ -84,6 +86,10 @@ export async function extractDomAndCss(
     const lang = document.documentElement.getAttribute("lang") || "en";
     const domNodeCount = document.querySelectorAll("*").length;
     const canvasCount = document.querySelectorAll("canvas").length;
+    const fullscreenCanvas = Array.from(document.querySelectorAll("canvas")).some((c) => {
+      const r = c.getBoundingClientRect();
+      return r.width >= window.innerWidth * 0.8 && r.height >= window.innerHeight * 0.8;
+    });
 
     // Collect stylesheets (inline + accessible cssRules + cross-origin hrefs)
     const cssChunks: string[] = [];
@@ -194,6 +200,7 @@ export async function extractDomAndCss(
       lang,
       domNodeCount,
       canvasCount,
+      fullscreenCanvas,
       cssChunks,
       crossOriginSheetUrls,
       stylesheetCount,
@@ -207,6 +214,7 @@ export async function extractDomAndCss(
   }, TRACKED_CSS_PROPS);
 
   // Best-effort fetch for cross-origin stylesheets
+  const failedStylesheets: Array<{ url: string; reason: string }> = [];
   for (const href of extracted.crossOriginSheetUrls) {
     try {
       validateTargetUrl(href, { allowPrivateNetwork });
@@ -214,9 +222,11 @@ export async function extractDomAndCss(
       if (res.ok) {
         const text = await res.text();
         extracted.cssChunks.push(`/* ${href} (fetched) */\n${text}`);
+      } else {
+        failedStylesheets.push({ url: href, reason: `HTTP ${res.status}` });
       }
-    } catch {
-      // Ignore unreachable cross-origin stylesheets
+    } catch (err) {
+      failedStylesheets.push({ url: href, reason: err instanceof Error ? err.message : String(err) });
     }
   }
 
@@ -229,6 +239,7 @@ export async function extractDomAndCss(
       const filename = `${id}-external.js`;
       const targetPath = join(scriptsDir, filename);
       let content = `// External script reference: ${raw.src}\n`;
+      let fetchError: string | null = null;
       try {
         validateTargetUrl(raw.src, { allowPrivateNetwork });
         const res = await fetch(raw.src, { signal: AbortSignal.timeout(8000) });
@@ -244,9 +255,12 @@ export async function extractDomAndCss(
                 jslint_happy: false,
               })
             : raw_js;
+        } else {
+          fetchError = `HTTP ${res.status}`;
         }
-      } catch {
+      } catch (err) {
         // Keep reference stub
+        fetchError = err instanceof Error ? err.message : String(err);
       }
       await writeFile(targetPath, content, "utf8");
       scripts.push({
@@ -255,6 +269,7 @@ export async function extractDomAndCss(
         src: raw.src,
         localPath: `yoink/capture/scripts/${filename}`,
         sizeBytes: Buffer.byteLength(content, "utf8"),
+        fetchError,
       });
     } else if (raw.text.trim().length > 0) {
       const filename = `${id}-inline.js`;
@@ -276,6 +291,8 @@ export async function extractDomAndCss(
     lang: extracted.lang,
     domNodeCount: extracted.domNodeCount,
     canvasCount: extracted.canvasCount,
+    fullscreenCanvas: extracted.fullscreenCanvas,
+    failedStylesheets,
     stylesheetsCss: extracted.cssChunks.join("\n\n"),
     stylesheetCount: extracted.stylesheetCount,
     computedStyles: extracted.computedStyles,

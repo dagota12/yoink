@@ -75,8 +75,18 @@ export const ScriptRecordSchema = z.object({
   src: z.string().nullable(),
   localPath: z.string().min(1),
   sizeBytes: z.number().int().nonnegative(),
+  /** Set when the script body could not be downloaded; the saved file is only a stub. */
+  fetchError: z.string().nullable().optional(),
 });
 export type ScriptRecord = z.infer<typeof ScriptRecordSchema>;
+
+export const LibraryFingerprintSchema = z.object({
+  name: z.string().min(1),
+  version: z.string().nullable(),
+  source: z.enum(["runtime", "bundle"]),
+  note: z.string().nullable(),
+});
+export type LibraryFingerprint = z.infer<typeof LibraryFingerprintSchema>;
 
 export const CaptureMetadataSchema = z.object({
   schemaVersion: z.string().default(SCHEMA_VERSION),
@@ -101,6 +111,10 @@ export const CaptureMetadataSchema = z.object({
   breakpoints: z.array(z.number().int().positive()),
   topColors: z.array(z.string()),
   scripts: z.array(ScriptRecordSchema),
+  libraries: z.array(LibraryFingerprintSchema).default([]),
+  failedStylesheets: z.array(z.object({ url: z.string(), reason: z.string() })).default([]),
+  /** Asset paths the JS assembles at runtime, e.g. "./textures/item_*.jpg". */
+  dynamicAssetPatterns: z.array(z.string()).default([]),
   stats: z.object({
     domNodeCount: z.number().int().nonnegative(),
     canvasCount: z.number().int().nonnegative().default(0),
@@ -108,6 +122,7 @@ export const CaptureMetadataSchema = z.object({
     computedStyleCount: z.number().int().nonnegative(),
     assetCount: z.number().int().nonnegative(),
     shaderCount: z.number().int().nonnegative().default(0),
+    fullscreenCanvas: z.boolean().default(false),
     durationMs: z.number().int().nonnegative(),
   }),
 });

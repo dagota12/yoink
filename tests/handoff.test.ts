@@ -67,6 +67,10 @@ describe("full capture -> reconstruct -> handoff -> zip pipeline", () => {
     const zipData = await readFile(handoff.zipPath!);
     const zip = await JSZip.loadAsync(zipData);
     expect(zip.file("AGENTS.md")).not.toBeNull();
+    expect(zip.file("yoink/not-captured.md")).not.toBeNull();
+    const agents = await zip.file("AGENTS.md")!.async("string");
+    expect(agents).toContain("## What Was Not Captured");
+    expect(agents).not.toContain("canvas-first");
     expect(zip.file("TOUR.md")).not.toBeNull();
     expect(zip.file("yoink-manifest.json")).not.toBeNull();
     expect(zip.file("scripts/check.mjs")).not.toBeNull();

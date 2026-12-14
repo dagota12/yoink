@@ -10,10 +10,17 @@ import {
 import { GENERATOR_VERSION, SCHEMA_VERSION, type ViewportConfig } from "../schemas/common";
 import { logger } from "../utils/logger";
 import { validateTargetUrl } from "../utils/url";
-import { extractUrlsFromCss, extractUrlsFromJs, mirrorAssets, rewriteCssUrls } from "./assets";
+import {
+  extractDynamicAssetPatterns,
+  extractUrlsFromCss,
+  extractUrlsFromJs,
+  mirrorAssets,
+  rewriteCssUrls,
+} from "./assets";
 import { extractDomAndCss } from "./dom-css";
 import { waitForHydration } from "./hydrate";
 import { extractAndSaveShaders } from "./shaders";
+import { fingerprintLibraries, readLibraryGlobals } from "./fingerprint";
 import { profileRuntime, type RuntimeProfileResult } from "../profiler";
 
 export interface CaptureOptions {
@@ -49,7 +56,9 @@ export async function captureWebsite(options: CaptureOptions): Promise<CaptureRe
   const consoleErrors: string[] = [];
   const failedRequests: Array<{ url: string; method: string; reason: string }> = [];
   const networkAssetUrls = new Set<string>();
-  const NETWORK_3D_EXT_RE = /\.(glb|gltf|bin|hdr|exr|ktx2|basis|glsl|vert|frag|wgsl)(\?|$)/i;
+  // Anything the page actually loaded, including files whose paths are built at runtime.
+  const NETWORK_ASSET_EXT_RE =
+    /\.(glb|gltf|bin|hdr|exr|ktx2|basis|glsl|vert|frag|wgsl|png|jpe?g|webp|avif|gif|svg|woff2?|ttf|otf|mp4|webm|mp3|ogg)(\?|$)/i;
 
   const browser = await chromium.launch({ headless: true });
 
@@ -106,7 +115,7 @@ export async function captureWebsite(options: CaptureOptions): Promise<CaptureRe
     });
     page.on("response", (res) => {
       const resUrl = res.url();
-      if (res.ok() && NETWORK_3D_EXT_RE.test(resUrl)) {
+      if (res.ok() && NETWORK_ASSET_EXT_RE.test(resUrl)) {
         networkAssetUrls.add(resUrl);
       }
     });
@@ -144,11 +153,15 @@ export async function captureWebsite(options: CaptureOptions): Promise<CaptureRe
     // 2. Asset paths embedded in JS bundles (GLBs, textures, HDRs, etc.)
     //    Process scripts larger than 20 KB to skip tiny inline snippets / analytics tags.
     const jsExtraUrls: string[] = [];
+    const scriptSources: string[] = [];
+    const dynamicPatterns = new Set<string>();
     for (const script of domCss.scripts) {
       if (script.sizeBytes > 20_000 && script.localPath) {
         try {
           const jsContent = await readFile(join(options.outputDir, script.localPath), "utf8");
           jsExtraUrls.push(...extractUrlsFromJs(jsContent, page.url()));
+          scriptSources.push(jsContent);
+          for (const pattern of extractDynamicAssetPatterns(jsContent)) dynamicPatterns.add(pattern);
         } catch {
           // Script file unreadable — skip
         }
@@ -166,6 +179,9 @@ export async function captureWebsite(options: CaptureOptions): Promise<CaptureRe
       );
       logger.info(`Extracted ${shadersArtifact.count} shader(s) to yoink/capture/shaders/`);
     }
+
+    const libraries = fingerprintLibraries(await page.evaluate(readLibraryGlobals), scriptSources);
+    await writeFile(join(captureDir, "fingerprint.json"), JSON.stringify(libraries, null, 2), "utf8");
 
     logger.info("Mirroring visual assets and fonts...");
     const { manifest: assetsManifest, urlMap } = await mirrorAssets(page, {
@@ -262,6 +278,9 @@ export async function captureWebsite(options: CaptureOptions): Promise<CaptureRe
       breakpoints: domCss.breakpoints,
       topColors: domCss.topColors,
       scripts: domCss.scripts,
+      libraries,
+      failedStylesheets: domCss.failedStylesheets,
+      dynamicAssetPatterns: [...dynamicPatterns].sort(),
       stats: {
         domNodeCount: domCss.domNodeCount,
         canvasCount: domCss.canvasCount,
@@ -269,6 +288,7 @@ export async function captureWebsite(options: CaptureOptions): Promise<CaptureRe
         computedStyleCount: domCss.computedStyles.length,
         assetCount: assetsManifest.stats.mirrored,
         shaderCount: shadersArtifact.count,
+        fullscreenCanvas: domCss.fullscreenCanvas,
         durationMs: Date.now() - startedAt,
       },
     });

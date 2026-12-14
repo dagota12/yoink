@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { SCHEMA_VERSION } from "./common";
 
-export const StageStatusSchema = z.enum(["pending", "completed", "skipped", "failed"]);
+export const StageStatusSchema = z.enum(["pending", "completed", "skipped", "failed", "inconclusive"]);
 
 export const YoinkManifestSchema = z.object({
   schemaVersion: z.string().default(SCHEMA_VERSION),
@@ -44,6 +44,8 @@ export const VerificationReportSchema = z.object({
   schemaVersion: z.string().default(SCHEMA_VERSION),
   verifiedAt: z.string().datetime(),
   buildSuccess: z.boolean(),
+  /** True when the build hit its time budget: it says nothing about whether the project is broken. */
+  timedOut: z.boolean().default(false),
   runtimeErrors: z.array(z.string()),
   consoleErrors: z.array(z.string()),
   failedRequests: z.array(z.string()),

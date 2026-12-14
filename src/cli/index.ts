@@ -105,7 +105,11 @@ program
               .join(", ")}`,
           );
         } else {
-          logger.warn("Verification build failed. See yoink/reports/verification.json for details.");
+          logger.warn(
+            verificationReport.timedOut
+              ? "Verification inconclusive: the build timed out (the machine may be busy)."
+              : "Verification build failed. See yoink/reports/verification.json for details.",
+          );
         }
       }
 

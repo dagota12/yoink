@@ -183,11 +183,16 @@ export async function verifyProject(
       schemaVersion: SCHEMA_VERSION,
       verifiedAt: new Date().toISOString(),
       buildSuccess: false,
+      timedOut: buildRes.timedOut,
       runtimeErrors,
       consoleErrors,
       failedRequests,
       viewports: [],
-      notes: ["Build failed; visual comparison skipped."],
+      notes: [
+        buildRes.timedOut
+          ? "Verification inconclusive: the build timed out. Run `npm run build` to check the project."
+          : "Build failed; visual comparison skipped.",
+      ],
     });
     await writeFile(
       join(reportsDir, "verification.json"),
