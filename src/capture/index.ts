@@ -8,6 +8,7 @@ import {
   type ScreenshotRecord,
 } from "../schemas/capture";
 import { GENERATOR_VERSION, SCHEMA_VERSION, type ViewportConfig } from "../schemas/common";
+import { closeBrowser } from "../utils/browser";
 import { logger } from "../utils/logger";
 import { validateTargetUrl } from "../utils/url";
 import {
@@ -301,6 +302,6 @@ export async function captureWebsite(options: CaptureOptions): Promise<CaptureRe
 
     return { metadata, assetsManifest, runtimeProfile };
   } finally {
-    await browser.close();
+    await closeBrowser(browser);
   }
 }

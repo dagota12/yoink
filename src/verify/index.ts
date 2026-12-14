@@ -13,6 +13,7 @@ import {
   type ViewportVerification,
 } from "../schemas/manifest";
 import { logger } from "../utils/logger";
+import { closeBrowser } from "../utils/browser";
 import { comparePngImages } from "./diff";
 
 async function getFreePort(): Promise<number> {
@@ -286,7 +287,7 @@ export async function verifyProject(
         });
       }
     } finally {
-      await browser.close();
+      await closeBrowser(browser);
     }
   } finally {
     if (serverProc) killTree(serverProc, "SIGTERM");

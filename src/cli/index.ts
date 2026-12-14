@@ -1,6 +1,8 @@
 #!/usr/bin/env bun
 import { Command } from "commander";
-import { resolve } from "node:path";
+import { spawnSync } from "node:child_process";
+import { createRequire } from "node:module";
+import { dirname, join, resolve } from "node:path";
 import { GENERATOR_VERSION } from "../schemas/common";
 import { validateTargetUrl } from "../utils/url";
 import { parseViewports } from "../utils/viewports";
@@ -133,6 +135,15 @@ program
   });
 
 program
+  .command("setup")
+  .description("Download the Chromium build that Yoink uses to capture websites")
+  .action(() => {
+    const playwrightCli = join(dirname(createRequire(import.meta.url).resolve("playwright/package.json")), "cli.js");
+    const res = spawnSync("node", [playwrightCli, "install", "chromium"], { stdio: "inherit" });
+    process.exitCode = res.status ?? 1;
+  });
+
+program
   .command("inspect")
   .description("Inspect capture artifacts in a directory")
   .argument("<dir>", "Path to the output or capture directory")
@@ -171,7 +182,10 @@ program
     }
   });
 
-program.parseAsync(process.argv).catch((err) => {
+// Exit explicitly: a browser or server that refuses to shut down must not keep the CLI alive.
+program.parseAsync(process.argv).then(
+  () => process.exit(process.exitCode ?? 0),
+).catch((err) => {
   logger.error(err instanceof Error ? err.message : String(err));
   process.exit(1);
 });
