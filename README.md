@@ -1,21 +1,49 @@
 # Yoink
 
-Turn a live website into a runnable Next.js project, plus the evidence an AI coding agent needs to finish the job.
+**Clone a website without rebuilding it by hand.** Give Yoink a URL and you get a runnable Next.js copy of the page, plus everything your AI coding agent needs to finish it.
 
 > **Status: v0.1.0, developer preview.** Expect rough edges.
 
-```
-URL → capture → profile → reconstruct → verify → handoff (ZIP)
+## The problem
+
+You found a site you want to rebuild. Now what?
+
+- **By hand,** you dig through DevTools, copy styles, hunt down fonts and images, and measure spacing by eye.
+- **With an AI agent,** you paste a URL or a screenshot and it guesses. Colors are close but wrong, images become placeholders, fonts get swapped, and you spend round after round saying "that's not what it looks like".
+
+The agent can write the code. What it lacks is the real material from the site.
+
+## What Yoink does about it
+
+It opens the site in a real browser, collects that material, and builds a first version before you or your agent write a line.
+
+| Instead of | You get |
+|---|---|
+| Recreating the layout from a screenshot | A Next.js project built from the rendered page and its CSS |
+| Downloading assets one at a time | Images, fonts, video and 3D models saved in the project |
+| Eyeballing whether it matches | Reference screenshots and a visual similarity score |
+| Guessing how things move | Recorded interactions and animation data, readable JS and shaders |
+| Explaining the site to your agent | An `AGENTS.md` brief, including what was **not** captured |
+
+## How it works
+
+1. **Run Yoink** on the page you want.
+2. **Check the result** by running the generated project.
+3. **Hand it to your coding agent** to finish what a capture cannot, such as animations and interactive parts.
+
+```bash
+yoink clone https://example.com --output ./example
 ```
 
-## What you get
+Then give `example.zip` to your agent with something like:
 
-- A Next.js (App Router, TypeScript) project rebuilt from the rendered DOM and CSS
-- Mirrored images, fonts, video and 3D models in `public/assets/`
-- `yoink/`: reference screenshots, computed styles, motion and interaction data, readable JS bundles, extracted GLSL shaders
-- `AGENTS.md`: the brief for your coding agent, including detected libraries and what was **not** captured
-- A visual similarity report comparing the rebuild with the capture-time screenshots
-- All of it packaged as a ZIP
+> Read AGENTS.md, run the project, compare it with the screenshots in yoink/references/, and fix the differences.
+
+## What to expect
+
+- **Mostly static pages** (landing pages, marketing sites) come out closest. In our tests, desktop similarity reached 99% or more on two such sites, while tablet and mobile on one of them were around 70%.
+- **Heavily animated or 3D sites** are not copied by Yoink alone. You get the models, shaders and code, and your agent rebuilds the scene from them.
+- **It is one page at a time,** and it is not a one-click perfect copy.
 
 ## Requirements
 
@@ -35,11 +63,7 @@ yoink setup   # downloads Chromium, once
 If `yoink` is not found, add Bun's global bin directory (`~/.bun/bin`) to your `PATH`.
 On Linux, if Chromium fails to start, install its system libraries with `npx playwright install-deps chromium`.
 
-## Use
-
-```bash
-yoink clone https://example.com --output ./example
-```
+## Options
 
 | Option | Effect |
 |---|---|
@@ -49,7 +73,7 @@ yoink clone https://example.com --output ./example
 | `--capture-only` | Stop after capture |
 | `--delay <ms>` | Wait longer after page load |
 
-Then run the result, or give `example.zip` to your coding agent and point it at `AGENTS.md`:
+Run the generated project:
 
 ```bash
 cd example && npm install && npm run dev   # http://localhost:3739
