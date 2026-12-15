@@ -1,6 +1,7 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { chromium } from "playwright";
+import sharp from "sharp";
 import {
   CaptureMetadataSchema,
   type AssetsManifest,
@@ -20,7 +21,7 @@ import {
   rewriteCssUrls,
 } from "./assets";
 import { extractDomAndCss } from "./dom-css";
-import { waitForHydration } from "./hydrate";
+import { installGlProbe, isNearlyUniform, waitForHydration } from "./hydrate";
 import { captureScrollStops } from "./scroll-stops";
 import { extractAndSaveShaders } from "./shaders";
 import { fingerprintLibraries, readLibraryGlobals } from "./fingerprint";
@@ -122,6 +123,8 @@ export async function captureWebsite(options: CaptureOptions): Promise<CaptureRe
         networkAssetUrls.add(resUrl);
       }
     });
+
+    await installGlProbe(page);
 
     logger.info(`Navigating to ${validated.toString()}...`);
     await page.goto(validated.toString(), {
@@ -275,6 +278,23 @@ export async function captureWebsite(options: CaptureOptions): Promise<CaptureRe
       });
     }
 
+    // Second net for loaders the wait could not recognise: a flat-coloured first screen with no
+    // canvas and almost no text is almost certainly not the finished site.
+    let likelyLoading = hydration.likelyLoading;
+    if (!likelyLoading && domCss.canvasCount === 0 && screenshots[0]) {
+      try {
+        const textLength = await page.evaluate(
+          () => (document.body?.innerText ?? "").replace(/\s+/g, " ").trim().length,
+        );
+        if (textLength < 40) {
+          const stats = await sharp(join(options.outputDir, screenshots[0].viewportPath)).stats();
+          likelyLoading = isNearlyUniform(stats.channels.map((c) => c.stdev));
+        }
+      } catch {
+        // Heuristic only; never fail the capture over it.
+      }
+    }
+
     logger.info("Profiling runtime interactions and animations...");
     const runtimeProfile = await profileRuntime(page, options.outputDir, page.url());
 
@@ -307,7 +327,7 @@ export async function captureWebsite(options: CaptureOptions): Promise<CaptureRe
         assetCount: assetsManifest.stats.mirrored,
         shaderCount: shadersArtifact.count,
         fullscreenCanvas: domCss.fullscreenCanvas,
-        likelyLoading: hydration.likelyLoading,
+        likelyLoading,
         durationMs: Date.now() - startedAt,
       },
     });

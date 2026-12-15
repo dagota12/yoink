@@ -17,7 +17,7 @@ export function buildNotCapturedMd(metadata: CaptureMetadata, assets: AssetsMani
       ? [
           "## The capture may have caught a loading screen",
           "",
-          "When capture finished a 3D engine was loaded but the page had no `<canvas>` and almost no visible text, so the screenshots and DOM probably show a preloader, not the site. Re-run on a less busy machine, or raise the wait, before trusting them.",
+          "When capture finished the page showed no `<canvas>` and almost no text (or one flat-coloured first screen), so the screenshots and DOM probably show a preloader, not the site. Waiting longer may not help: some sites only finish loading with a real GPU or user input. Work from the mirrored assets, shaders and bundles, and compare against the live site in a normal browser.",
           "",
         ]
       : []),

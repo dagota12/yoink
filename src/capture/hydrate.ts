@@ -9,6 +9,27 @@ export interface HydrationOptions {
 }
 
 /**
+ * Records, from page start, how many WebGL contexts the page has requested. Must be called
+ * before navigation. Lets us tell "this page draws with WebGL" apart from "plain sparse page"
+ * regardless of when the 3D engine's globals appear.
+ */
+export async function installGlProbe(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const w = window as unknown as { __yoinkGl?: number };
+    w.__yoinkGl = 0;
+    const original = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (
+      this: HTMLCanvasElement,
+      type: string,
+      ...rest: unknown[]
+    ) {
+      if (/webgl/i.test(String(type))) w.__yoinkGl = (w.__yoinkGl ?? 0) + 1;
+      return (original as (...a: unknown[]) => unknown).call(this, type, ...rest);
+    } as typeof original;
+  });
+}
+
+/**
  * Waits for a client-rendered page to finish hydrating, triggers lazy-loaded
  * content by scrolling, waits for fonts, and lets DOM mutations settle.
  */
@@ -26,7 +47,7 @@ export async function waitForHydration(
 
   // Loader screens (3D sites especially) can outlast networkidle. Give the real content a
   // bounded chance to appear before deciding what we captured.
-  const likelyLoading = await waitForRealContent(page, options.maxContentWaitMs ?? 20_000);
+  const likelyLoading = await waitForRealContent(page, options.maxContentWaitMs ?? 30_000);
 
   // Scroll down in steps to trigger intersection-observer lazy loading.
   await page.evaluate(async (step) => {
@@ -86,16 +107,19 @@ export async function waitForHydration(
 }
 
 /**
- * True when a 3D engine is loaded but the page shows neither a canvas nor meaningful text, i.e. it
- * still looks like a loader. Limited to 3D sites so ordinary sparse pages never wait.
+ * True when the page uses WebGL (a context was requested, or a 3D engine global exists) but shows
+ * neither an attached canvas nor meaningful text, i.e. it still looks like a loader. Limited to
+ * WebGL pages so ordinary sparse pages never wait.
  */
 async function looksLikeLoader(page: Page): Promise<boolean> {
   const probe = page
     .evaluate(() => {
       const textLength = (document.body?.innerText ?? "").replace(/\s+/g, " ").trim().length;
       const w = window as unknown as Record<string, unknown>;
-      const has3d = Boolean(w.__THREE__ || w.THREE || w.BABYLON || w.PIXI || w.pc);
-      return has3d && document.querySelectorAll("canvas").length === 0 && textLength < 40;
+      const usesGl =
+        Number(w.__yoinkGl ?? 0) > 0 ||
+        Boolean(w.__THREE__ || w.THREE || w.BABYLON || w.PIXI || w.pc);
+      return usesGl && document.querySelectorAll("canvas").length === 0 && textLength < 40;
     })
     .catch(() => false);
   return Promise.race([probe, new Promise<boolean>((r) => setTimeout(() => r(false), 5000))]);
@@ -109,4 +133,12 @@ async function waitForRealContent(page: Page, maxWaitMs: number): Promise<boolea
     await page.waitForTimeout(500).catch(() => {});
   }
   return false;
+}
+
+/**
+ * True when an RGB(A) image is close to a single flat colour (low standard deviation on every
+ * channel). A loader or blank page screenshots this way; real content rarely does.
+ */
+export function isNearlyUniform(channelStdevs: number[], threshold = 6): boolean {
+  return channelStdevs.length > 0 && channelStdevs.every((s) => s < threshold);
 }

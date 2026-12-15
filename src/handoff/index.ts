@@ -94,7 +94,7 @@ export async function generateHandoffAndPackage(
   const loadingWarningMd = metadata.stats.likelyLoading
     ? `
 ## ⚠ The capture may show a loading screen, not the site
-A 3D engine was loaded but no \`<canvas>\` and almost no visible text were present when capture ended. The screenshots in \`yoink/references/\` and the generated components probably depict a preloader. Do not rebuild from them: re-run Yoink, or work from the bundles and assets only.
+No \`<canvas>\` and almost no visible text were present when capture ended (or the first screen was one flat colour). The screenshots in \`yoink/references/\` and the generated components probably depict a preloader. Do not rebuild from them: compare against the live site in a normal browser and work from the bundles and assets.
 `
     : "";
 
