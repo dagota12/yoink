@@ -6,6 +6,7 @@ import {
   type AssetsManifest,
   type CaptureMetadata,
   type ScreenshotRecord,
+  type ScrollStop,
 } from "../schemas/capture";
 import { GENERATOR_VERSION, SCHEMA_VERSION, type ViewportConfig } from "../schemas/common";
 import { closeBrowser } from "../utils/browser";
@@ -20,6 +21,7 @@ import {
 } from "./assets";
 import { extractDomAndCss } from "./dom-css";
 import { waitForHydration } from "./hydrate";
+import { captureScrollStops } from "./scroll-stops";
 import { extractAndSaveShaders } from "./shaders";
 import { fingerprintLibraries, readLibraryGlobals } from "./fingerprint";
 import { profileRuntime, type RuntimeProfileResult } from "../profiler";
@@ -128,7 +130,7 @@ export async function captureWebsite(options: CaptureOptions): Promise<CaptureRe
     });
 
     logger.info("Waiting for hydration and lazy content...");
-    await waitForHydration(page, {
+    const hydration = await waitForHydration(page, {
       stabilizationDelayMs: options.stabilizationDelayMs,
     });
 
@@ -207,7 +209,8 @@ export async function captureWebsite(options: CaptureOptions): Promise<CaptureRe
 
     logger.info("Capturing reference screenshots across viewports...");
     const screenshots: ScreenshotRecord[] = [];
-    for (const vp of options.viewports) {
+    const scrollStops: ScrollStop[] = [];
+    for (const [vpIndex, vp] of options.viewports.entries()) {
       await page.setViewportSize({ width: vp.width, height: vp.height });
       await page.waitForTimeout(250);
 
@@ -249,6 +252,19 @@ export async function captureWebsite(options: CaptureOptions): Promise<CaptureRe
       await safeScreenshot(join(options.outputDir, viewportRel), false);
       await safeScreenshot(join(options.outputDir, fullPageRel), true);
 
+      // A few shots down the page, first (desktop) viewport only, to keep capture cheap.
+      if (vpIndex === 0) {
+        scrollStops.push(
+          ...(await captureScrollStops(
+            page,
+            options.outputDir,
+            vp.name,
+            vp.height,
+            documentHeight,
+          )),
+        );
+      }
+
       screenshots.push({
         viewport: vp.name,
         width: vp.width,
@@ -272,6 +288,7 @@ export async function captureWebsite(options: CaptureOptions): Promise<CaptureRe
       lang: domCss.lang,
       viewports: options.viewports,
       screenshots,
+      scrollStops,
       consoleErrors,
       failedRequests,
       cssVariables: domCss.cssVariables,
@@ -290,6 +307,7 @@ export async function captureWebsite(options: CaptureOptions): Promise<CaptureRe
         assetCount: assetsManifest.stats.mirrored,
         shaderCount: shadersArtifact.count,
         fullscreenCanvas: domCss.fullscreenCanvas,
+        likelyLoading: hydration.likelyLoading,
         durationMs: Date.now() - startedAt,
       },
     });

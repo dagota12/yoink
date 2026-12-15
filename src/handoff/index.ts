@@ -91,6 +91,13 @@ export async function generateHandoffAndPackage(
           ),
         ].join("\n");
 
+  const loadingWarningMd = metadata.stats.likelyLoading
+    ? `
+## ⚠ The capture may show a loading screen, not the site
+A 3D engine was loaded but no \`<canvas>\` and almost no visible text were present when capture ended. The screenshots in \`yoink/references/\` and the generated components probably depict a preloader. Do not rebuild from them: re-run Yoink, or work from the bundles and assets only.
+`
+    : "";
+
   const canvasFirst = metadata.stats.fullscreenCanvas;
   const canvasFirstMd = canvasFirst
     ? `
@@ -131,7 +138,7 @@ A full-screen \`<canvas>\` draws most of what the visitor sees. The generated \`
 - **Generator:** Yoink v${GENERATOR_VERSION}
 
 This Next.js App Router (TypeScript + Tailwind CSS v4) project was deterministically reconstructed from the rendered DOM, stylesheets, and mirrored assets of the target website.
-${canvasFirstMd}
+${loadingWarningMd}${canvasFirstMd}
 ## What Was Not Captured
 ${notCapturedSummaryMd}
 
@@ -160,7 +167,8 @@ ${runtimeSummaryMd}
 ${verificationSummaryMd}
 
 ## Recommended Next Steps
-1. Inspect \`yoink/references/\` and \`yoink/reports/visual-diff/\` to spot any layout, hidden-reveal (\`opacity: 0\`), or \`<canvas>\` discrepancies.
+1. Inspect \`yoink/references/\` and \`yoink/reports/visual-diff/\` to spot any layout, hidden-reveal (\`opacity: 0\`), or \`<canvas>\` discrepancies.${metadata.scrollStops.length > 0 ? `
+   Screenshots further down the page (desktop) are in \`yoink/references/scroll/\`.` : ""}
 2. Check \`yoink/capture/scripts/inventory.md\` and rebuild interactive behaviors (dropdowns, modals, tabs, animations) as \`"use client"\` components using \`yoink/interactions.json\` and \`yoink/motion.json\`.
 3. ${canvasFirst ? "Rebuild the canvas scene from the captured bundles and shaders before polishing any DOM." : "Extract repeated UI patterns into reusable components and move hardcoded copy into structured data files."}
 4. Run \`npm run build && npm run check\` after your edits to re-verify visual similarity and console errors.

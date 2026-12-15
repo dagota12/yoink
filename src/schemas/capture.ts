@@ -53,6 +53,14 @@ export const ScreenshotRecordSchema = z.object({
 });
 export type ScreenshotRecord = z.infer<typeof ScreenshotRecordSchema>;
 
+/** A viewport screenshot taken partway down the page. */
+export const ScrollStopSchema = z.object({
+  viewport: z.string().min(1),
+  scrollY: z.number().int().nonnegative(),
+  path: z.string().min(1),
+});
+export type ScrollStop = z.infer<typeof ScrollStopSchema>;
+
 export const BoundingBoxSchema = z.object({
   x: z.number(),
   y: z.number(),
@@ -98,6 +106,7 @@ export const CaptureMetadataSchema = z.object({
   lang: z.string().default("en"),
   viewports: z.array(ViewportConfigSchema),
   screenshots: z.array(ScreenshotRecordSchema),
+  scrollStops: z.array(ScrollStopSchema).default([]),
   consoleErrors: z.array(z.string()),
   failedRequests: z.array(
     z.object({
@@ -123,6 +132,8 @@ export const CaptureMetadataSchema = z.object({
     assetCount: z.number().int().nonnegative(),
     shaderCount: z.number().int().nonnegative().default(0),
     fullscreenCanvas: z.boolean().default(false),
+    /** True when the page still looked like a loader (no canvas, almost no text) at capture time. */
+    likelyLoading: z.boolean().default(false),
     durationMs: z.number().int().nonnegative(),
   }),
 });

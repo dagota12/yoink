@@ -13,11 +13,25 @@ export function buildNotCapturedMd(metadata: CaptureMetadata, assets: AssetsMani
     "",
     "Read this before trusting the evidence in `yoink/`.",
     "",
+    ...(metadata.stats.likelyLoading
+      ? [
+          "## The capture may have caught a loading screen",
+          "",
+          "When capture finished a 3D engine was loaded but the page had no `<canvas>` and almost no visible text, so the screenshots and DOM probably show a preloader, not the site. Re-run on a less busy machine, or raise the wait, before trusting them.",
+          "",
+        ]
+      : []),
     "## States not captured",
     "",
     "Screenshots, DOM and styles record the page as first loaded, at each viewport. Not captured:",
     "scroll-triggered states, hover/active/focus styling, pointer-driven effects, and the intro/loading sequence.",
     "",
+    ...(metadata.scrollStops.length > 0
+      ? [
+          `Below the fold, ${metadata.scrollStops.length} desktop viewport screenshot(s) are in \`yoink/references/scroll/\` (scroll offsets: ${metadata.scrollStops.map((s) => `${s.scrollY}px`).join(", ")}). They are pictures only; there is no DOM or style snapshot for those scroll positions.`,
+          "",
+        ]
+      : []),
     ...section(
       "Runtime-built asset paths",
       "The JS assembles these names while running (`*` is the variable part). Only files the page happened to load during capture are mirrored; fetch the rest from the live site.",
