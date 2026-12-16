@@ -23,6 +23,7 @@ import {
 import { extractDomAndCss } from "./dom-css";
 import { installGlProbe, isNearlyUniform, waitForHydration } from "./hydrate";
 import { isScriptResponse, saveRuntimeScripts, selectRuntimeScriptUrls } from "./runtime-scripts";
+import { waitForSceneToAppear } from "./first-screen";
 import { captureScrollStops } from "./scroll-stops";
 import { extractAndSaveShaders } from "./shaders";
 import { fingerprintLibraries, readLibraryGlobals } from "./fingerprint";
@@ -233,6 +234,14 @@ export async function captureWebsite(options: CaptureOptions): Promise<CaptureRe
     const rewrittenCss = rewriteCssUrls(domCss.stylesheetsCss, page.url(), urlMap);
     await writeFile(join(captureDir, "stylesheets.css"), rewrittenCss, "utf8");
 
+    // Canvas-first sites often open on a near-blank frame while an intro animates in.
+    const first = options.viewports[0];
+    if (domCss.fullscreenCanvas && first) {
+      logger.info("Waiting for the 3D scene to draw...");
+      await page.setViewportSize({ width: first.width, height: first.height });
+      await waitForSceneToAppear(page, context);
+    }
+
     logger.info("Capturing reference screenshots across viewports...");
     const screenshots: ScreenshotRecord[] = [];
     const scrollStops: ScrollStop[] = [];
@@ -302,16 +311,20 @@ export async function captureWebsite(options: CaptureOptions): Promise<CaptureRe
     }
 
     // Second net for loaders the wait could not recognise: a flat-coloured first screen with no
-    // canvas and almost no text is almost certainly not the finished site.
+    // canvas and almost no text is almost certainly not the finished site. With a canvas, a flat
+    // screen is only worth a softer note (an intro may still be playing).
     let likelyLoading = hydration.likelyLoading;
-    if (!likelyLoading && domCss.canvasCount === 0 && screenshots[0]) {
+    let flatFirstScreen = false;
+    if (screenshots[0]) {
       try {
         const textLength = await page.evaluate(
           () => (document.body?.innerText ?? "").replace(/\s+/g, " ").trim().length,
         );
         if (textLength < 40) {
           const stats = await sharp(join(options.outputDir, screenshots[0].viewportPath)).stats();
-          likelyLoading = isNearlyUniform(stats.channels.map((c) => c.stdev));
+          const flat = isNearlyUniform(stats.channels.map((c) => c.stdev));
+          if (flat && domCss.canvasCount === 0) likelyLoading = true;
+          else flatFirstScreen = flat;
         }
       } catch {
         // Heuristic only; never fail the capture over it.
@@ -351,6 +364,7 @@ export async function captureWebsite(options: CaptureOptions): Promise<CaptureRe
         shaderCount: shadersArtifact.count,
         fullscreenCanvas: domCss.fullscreenCanvas,
         likelyLoading,
+        flatFirstScreen,
         durationMs: Date.now() - startedAt,
       },
     });

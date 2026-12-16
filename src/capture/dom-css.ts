@@ -119,8 +119,16 @@ export async function extractDomAndCss(
     const title = document.title || "";
     const lang = document.documentElement.getAttribute("lang") || "en";
     const domNodeCount = document.querySelectorAll("*").length;
-    const canvasCount = document.querySelectorAll("canvas").length;
-    const fullscreenCanvas = Array.from(document.querySelectorAll("canvas")).some((c) => {
+    // Include WebGL canvases recorded at page start: ones in a closed shadow root are invisible
+    // to querySelectorAll.
+    const tracked =
+      (window as unknown as { __yoinkCanvases?: HTMLCanvasElement[] }).__yoinkCanvases ?? [];
+    const canvases = new Set<HTMLCanvasElement>([
+      ...Array.from(document.querySelectorAll("canvas")),
+      ...tracked.filter((c) => c.isConnected),
+    ]);
+    const canvasCount = canvases.size;
+    const fullscreenCanvas = Array.from(canvases).some((c) => {
       const r = c.getBoundingClientRect();
       return r.width >= window.innerWidth * 0.8 && r.height >= window.innerHeight * 0.8;
     });

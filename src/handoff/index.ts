@@ -98,6 +98,13 @@ No \`<canvas>\` and almost no visible text were present when capture ended (or t
 `
     : "";
 
+  const flatScreenWarningMd = metadata.stats.flatFirstScreen
+    ? `
+## ⚠ The reference screenshots are nearly blank
+A canvas was drawing, but the first screen was still close to one flat colour: the intro was probably still playing. Do not treat the screenshots in \`yoink/references/\` as the finished look; compare against the live site in a normal browser.
+`
+    : "";
+
   const canvasFirst = metadata.stats.fullscreenCanvas;
   const canvasFirstMd = canvasFirst
     ? `
@@ -138,7 +145,7 @@ A full-screen \`<canvas>\` draws most of what the visitor sees. The generated \`
 - **Generator:** Yoink v${GENERATOR_VERSION}
 
 This Next.js App Router (TypeScript + Tailwind CSS v4) project was deterministically reconstructed from the rendered DOM, stylesheets, and mirrored assets of the target website.
-${loadingWarningMd}${canvasFirstMd}
+${loadingWarningMd}${flatScreenWarningMd}${canvasFirstMd}
 ## What Was Not Captured
 ${notCapturedSummaryMd}
 

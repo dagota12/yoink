@@ -9,21 +9,24 @@ export interface HydrationOptions {
 }
 
 /**
- * Records, from page start, how many WebGL contexts the page has requested. Must be called
- * before navigation. Lets us tell "this page draws with WebGL" apart from "plain sparse page"
- * regardless of when the 3D engine's globals appear.
+ * Records, from page start, every canvas that requests a WebGL context. Must be called before
+ * navigation. Lets us tell "this page draws with WebGL" apart from "plain sparse page"
+ * regardless of when the 3D engine's globals appear, and keeps hold of canvases that
+ * `querySelectorAll` cannot reach (e.g. inside a closed shadow root).
  */
 export async function installGlProbe(page: Page): Promise<void> {
   await page.addInitScript(() => {
-    const w = window as unknown as { __yoinkGl?: number };
-    w.__yoinkGl = 0;
+    const w = window as unknown as { __yoinkCanvases?: HTMLCanvasElement[] };
+    w.__yoinkCanvases = [];
     const original = HTMLCanvasElement.prototype.getContext;
     HTMLCanvasElement.prototype.getContext = function (
       this: HTMLCanvasElement,
       type: string,
       ...rest: unknown[]
     ) {
-      if (/webgl/i.test(String(type))) w.__yoinkGl = (w.__yoinkGl ?? 0) + 1;
+      if (/webgl/i.test(String(type)) && !w.__yoinkCanvases!.includes(this)) {
+        w.__yoinkCanvases!.push(this);
+      }
       return (original as (...a: unknown[]) => unknown).call(this, type, ...rest);
     } as typeof original;
   });
@@ -116,10 +119,13 @@ async function looksLikeLoader(page: Page): Promise<boolean> {
     .evaluate(() => {
       const textLength = (document.body?.innerText ?? "").replace(/\s+/g, " ").trim().length;
       const w = window as unknown as Record<string, unknown>;
+      const tracked = (w.__yoinkCanvases as HTMLCanvasElement[] | undefined) ?? [];
       const usesGl =
-        Number(w.__yoinkGl ?? 0) > 0 ||
-        Boolean(w.__THREE__ || w.THREE || w.BABYLON || w.PIXI || w.pc);
-      return usesGl && document.querySelectorAll("canvas").length === 0 && textLength < 40;
+        tracked.length > 0 || Boolean(w.__THREE__ || w.THREE || w.BABYLON || w.PIXI || w.pc);
+      // isConnected is true for canvases in closed shadow roots, which querySelectorAll misses.
+      const attached =
+        document.querySelectorAll("canvas").length > 0 || tracked.some((c) => c.isConnected);
+      return usesGl && !attached && textLength < 40;
     })
     .catch(() => false);
   return Promise.race([probe, new Promise<boolean>((r) => setTimeout(() => r(false), 5000))]);

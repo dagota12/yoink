@@ -21,6 +21,14 @@ export function buildNotCapturedMd(metadata: CaptureMetadata, assets: AssetsMani
           "",
         ]
       : []),
+    ...(metadata.stats.flatFirstScreen
+      ? [
+          "## The first screenshot is nearly blank",
+          "",
+          "A canvas was drawing, but the first screen was still close to one flat colour: the intro was probably still playing (software rendering is slow). The reference screenshots may show only the start of the scene. Compare against the live site in a normal browser.",
+          "",
+        ]
+      : []),
     "## States not captured",
     "",
     "Screenshots, DOM and styles record the page as first loaded, at each viewport. Not captured:",

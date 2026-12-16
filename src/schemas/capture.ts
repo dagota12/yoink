@@ -136,6 +136,8 @@ export const CaptureMetadataSchema = z.object({
     fullscreenCanvas: z.boolean().default(false),
     /** True when the page still looked like a loader (no canvas, almost no text) at capture time. */
     likelyLoading: z.boolean().default(false),
+    /** True when a canvas was drawing but the first screenshot was still close to one flat colour. */
+    flatFirstScreen: z.boolean().default(false),
     durationMs: z.number().int().nonnegative(),
   }),
 });
