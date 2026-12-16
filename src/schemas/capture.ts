@@ -85,6 +85,8 @@ export const ScriptRecordSchema = z.object({
   sizeBytes: z.number().int().nonnegative(),
   /** Set when the script body could not be downloaded; the saved file is only a stub. */
   fetchError: z.string().nullable().optional(),
+  /** True for scripts the page loaded at runtime (dynamic import, code-split chunks), not via a <script> tag. */
+  runtime: z.boolean().optional(),
 });
 export type ScriptRecord = z.infer<typeof ScriptRecordSchema>;
 

@@ -22,6 +22,7 @@ import {
 } from "./assets";
 import { extractDomAndCss } from "./dom-css";
 import { installGlProbe, isNearlyUniform, waitForHydration } from "./hydrate";
+import { isScriptResponse, saveRuntimeScripts, selectRuntimeScriptUrls } from "./runtime-scripts";
 import { captureScrollStops } from "./scroll-stops";
 import { extractAndSaveShaders } from "./shaders";
 import { fingerprintLibraries, readLibraryGlobals } from "./fingerprint";
@@ -60,6 +61,7 @@ export async function captureWebsite(options: CaptureOptions): Promise<CaptureRe
   const consoleErrors: string[] = [];
   const failedRequests: Array<{ url: string; method: string; reason: string }> = [];
   const networkAssetUrls = new Set<string>();
+  const networkScriptUrls = new Set<string>();
   // Anything the page actually loaded, including files whose paths are built at runtime.
   const NETWORK_ASSET_EXT_RE =
     /\.(glb|gltf|bin|hdr|exr|ktx2|basis|glsl|vert|frag|wgsl|png|jpe?g|webp|avif|gif|svg|woff2?|ttf|otf|mp4|webm|mp3|ogg)(\?|$)/i;
@@ -119,6 +121,9 @@ export async function captureWebsite(options: CaptureOptions): Promise<CaptureRe
     });
     page.on("response", (res) => {
       const resUrl = res.url();
+      if (res.ok() && isScriptResponse(resUrl, res.request().resourceType())) {
+        networkScriptUrls.add(resUrl);
+      }
       if (res.ok() && NETWORK_ASSET_EXT_RE.test(resUrl)) {
         networkAssetUrls.add(resUrl);
       }
@@ -143,6 +148,24 @@ export async function captureWebsite(options: CaptureOptions): Promise<CaptureRe
       scriptsDir,
       options.allowPrivateNetwork,
     );
+
+    // Code-split chunks and dynamic import()s never show up as <script> tags; save them too.
+    const runtimeUrls = selectRuntimeScriptUrls(
+      networkScriptUrls,
+      domCss.scripts.map((sc) => sc.src),
+    );
+    if (runtimeUrls.length > 0) {
+      const nextIndex =
+        Math.max(0, ...domCss.scripts.map((sc) => Number(sc.id.replace(/\D/g, "")) || 0)) + 1;
+      const runtimeScripts = await saveRuntimeScripts(
+        runtimeUrls,
+        scriptsDir,
+        nextIndex,
+        options.allowPrivateNetwork,
+      );
+      domCss.scripts.push(...runtimeScripts);
+      logger.info(`Saved ${runtimeScripts.length} script(s) the page loaded at runtime.`);
+    }
 
     await writeFile(join(captureDir, "page.html"), domCss.html, "utf8");
     await writeFile(join(captureDir, "stylesheets.css"), domCss.stylesheetsCss, "utf8");

@@ -73,6 +73,40 @@ const TRACKED_CSS_PROPS = [
   "overflow",
 ];
 
+/**
+ * Downloads a script body (beautifying anything >= 5 KB so the agent gets readable source).
+ * On failure returns a stub comment and the error, so callers can still record the reference.
+ */
+export async function downloadScript(
+  src: string,
+  allowPrivateNetwork = false,
+): Promise<{ content: string; fetchError: string | null }> {
+  let content = `// External script reference: ${src}\n`;
+  let fetchError: string | null = null;
+  try {
+    validateTargetUrl(src, { allowPrivateNetwork });
+    const res = await fetch(src, { signal: AbortSignal.timeout(8000) });
+    if (res.ok) {
+      const rawJs = await res.text();
+      content =
+        rawJs.length >= 5_000
+          ? beautifyJs(rawJs, {
+              indent_size: 2,
+              max_preserve_newlines: 2,
+              wrap_line_length: 0,
+              end_with_newline: true,
+              jslint_happy: false,
+            })
+          : rawJs;
+    } else {
+      fetchError = `HTTP ${res.status}`;
+    }
+  } catch (err) {
+    fetchError = err instanceof Error ? err.message : String(err);
+  }
+  return { content, fetchError };
+}
+
 export async function extractDomAndCss(
   page: Page,
   scriptsDir: string,
@@ -238,30 +272,7 @@ export async function extractDomAndCss(
     if (raw.src) {
       const filename = `${id}-external.js`;
       const targetPath = join(scriptsDir, filename);
-      let content = `// External script reference: ${raw.src}\n`;
-      let fetchError: string | null = null;
-      try {
-        validateTargetUrl(raw.src, { allowPrivateNetwork });
-        const res = await fetch(raw.src, { signal: AbortSignal.timeout(8000) });
-        if (res.ok) {
-          const raw_js = await res.text();
-          // Beautify scripts >= 5 KB so the agent gets readable source.
-          content = raw_js.length >= 5_000
-            ? beautifyJs(raw_js, {
-                indent_size: 2,
-                max_preserve_newlines: 2,
-                wrap_line_length: 0,
-                end_with_newline: true,
-                jslint_happy: false,
-              })
-            : raw_js;
-        } else {
-          fetchError = `HTTP ${res.status}`;
-        }
-      } catch (err) {
-        // Keep reference stub
-        fetchError = err instanceof Error ? err.message : String(err);
-      }
+      const { content, fetchError } = await downloadScript(raw.src, allowPrivateNetwork);
       await writeFile(targetPath, content, "utf8");
       scripts.push({
         id,
