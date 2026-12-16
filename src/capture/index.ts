@@ -16,10 +16,15 @@ import { validateTargetUrl } from "../utils/url";
 import {
   extractDynamicAssetPatterns,
   extractUrlsFromCss,
-  extractUrlsFromJs,
+  extractJsAssetReferences,
   mirrorAssets,
   rewriteCssUrls,
 } from "./assets";
+import {
+  NETWORK_ASSET_EXT_RE,
+  buildReferenceCandidates,
+  extractAssetDirLiterals,
+} from "./asset-resolve";
 import { extractDomAndCss } from "./dom-css";
 import { installGlProbe, isNearlyUniform, waitForHydration } from "./hydrate";
 import { isScriptResponse, saveRuntimeScripts, selectRuntimeScriptUrls } from "./runtime-scripts";
@@ -63,10 +68,6 @@ export async function captureWebsite(options: CaptureOptions): Promise<CaptureRe
   const failedRequests: Array<{ url: string; method: string; reason: string }> = [];
   const networkAssetUrls = new Set<string>();
   const networkScriptUrls = new Set<string>();
-  // Anything the page actually loaded, including files whose paths are built at runtime.
-  const NETWORK_ASSET_EXT_RE =
-    /\.(glb|gltf|bin|hdr|exr|ktx2|basis|glsl|vert|frag|wgsl|png|jpe?g|webp|avif|gif|svg|woff2?|ttf|otf|mp4|webm|mp3|ogg)(\?|$)/i;
-
   const browser = await chromium.launch({ headless: true });
 
   try {
@@ -120,7 +121,8 @@ export async function captureWebsite(options: CaptureOptions): Promise<CaptureRe
         reason: req.failure()?.errorText ?? "unknown",
       });
     });
-    page.on("response", (res) => {
+    // Context-level, so requests made by web workers are seen as well.
+    context.on("response", (res) => {
       const resUrl = res.url();
       if (res.ok() && isScriptResponse(resUrl, res.request().resourceType())) {
         networkScriptUrls.add(resUrl);
@@ -182,14 +184,16 @@ export async function captureWebsite(options: CaptureOptions): Promise<CaptureRe
 
     // 2. Asset paths embedded in JS bundles (GLBs, textures, HDRs, etc.)
     //    Process scripts larger than 20 KB to skip tiny inline snippets / analytics tags.
-    const jsExtraUrls: string[] = [];
+    const jsReferences: string[] = [];
+    const assetDirs: string[] = [];
     const scriptSources: string[] = [];
     const dynamicPatterns = new Set<string>();
     for (const script of domCss.scripts) {
       if (script.sizeBytes > 20_000 && script.localPath) {
         try {
           const jsContent = await readFile(join(options.outputDir, script.localPath), "utf8");
-          jsExtraUrls.push(...extractUrlsFromJs(jsContent, page.url()));
+          jsReferences.push(...extractJsAssetReferences(jsContent));
+          assetDirs.push(...extractAssetDirLiterals(jsContent));
           scriptSources.push(jsContent);
           for (const pattern of extractDynamicAssetPatterns(jsContent)) dynamicPatterns.add(pattern);
         } catch {
@@ -220,8 +224,13 @@ export async function captureWebsite(options: CaptureOptions): Promise<CaptureRe
       extraUrls: [
         ...Array.from(networkAssetUrls),
         ...cssExtraUrls,
-        ...jsExtraUrls,
       ],
+      referenceGroups: buildReferenceCandidates(
+        jsReferences,
+        networkAssetUrls,
+        assetDirs,
+        page.url(),
+      ),
       allowPrivateNetwork: options.allowPrivateNetwork,
     });
     await writeFile(

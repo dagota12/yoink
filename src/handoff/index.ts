@@ -64,7 +64,7 @@ export async function generateHandoffAndPackage(
   const extractedShaderCount = (metadata.stats as { shaderCount?: number }).shaderCount ?? 0;
   const webglSummaryMd =
     metadata.stats.canvasCount > 0 || modelAssets.length > 0 || shaderAssets.length > 0 || extractedShaderCount > 0
-      ? `\n- **3D / Canvas:** ${metadata.stats.canvasCount} \`<canvas>\` element(s), ${modelAssets.length} 3D model/envmap asset(s) (\`public/assets/models/\`), ${extractedShaderCount} GLSL shader(s) extracted from JS bundle (\`yoink/capture/shaders/\`)`
+      ? `\n- **3D / Canvas:** ${metadata.stats.canvasCount} \`<canvas>\` element(s), ${modelAssets.length} 3D model/texture/envmap asset(s), ${extractedShaderCount} GLSL shader(s) extracted from JS bundle (\`yoink/capture/shaders/\`)`
       : "";
 
   const runtimeSummaryMd = [
@@ -158,7 +158,8 @@ ${librariesMd}
 - \`app/globals.css\` — Tailwind v4 import + reconstructed stylesheets with local asset URLs
 - \`components/\` — Extracted structural components:
 ${componentListMd || "- (none)"}
-- \`public/assets/\` — Mirrored images, SVGs, and web fonts (${assets.stats.mirrored}/${assets.stats.total} mirrored)
+- \`public/\` — Mirrored assets (${assets.stats.mirrored}/${assets.stats.total} mirrored). Same-site files keep the site's own paths; others are in \`public/assets/\`. \`yoink/capture/assets.json\` maps each URL to its file.
+- The generated components do **not** load or run the captured scripts; any script-driven rendering has to be rebuilt or wired up by you.
 - \`yoink/\` — **Read-only capture evidence** (HTML, computed styles, reference screenshots, scripts, and visual diffs)
 
 ## Styling & Assets

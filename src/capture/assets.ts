@@ -1,6 +1,12 @@
 import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
-import { basename, extname, join } from "node:path";
+import { basename, extname, join, dirname } from "node:path";
+import {
+  ASSET_EXTENSIONS,
+  hasUnfilledTemplate,
+  isHtmlResponse,
+  sameOriginPublicPath,
+} from "./asset-resolve";
 import type { Page } from "playwright";
 import {
   AssetsManifestSchema,
@@ -15,6 +21,8 @@ export interface AssetMirrorOptions {
   sourceUrl: string;
   publicAssetsDir: string;
   extraUrls?: string[];
+  /** Files referenced by JS, each with the URLs to try in order. */
+  referenceGroups?: string[][];
   allowPrivateNetwork?: boolean;
   concurrency?: number;
   maxAssetBytes?: number;
@@ -58,7 +66,7 @@ function categorizeAsset(urlStr: string, mimeType: string | null): AssetCategory
   if (lowerMime.startsWith("font/") || [".woff", ".woff2", ".ttf", ".otf", ".eot"].includes(lowerExt)) {
     return "font";
   }
-  if ([".glb", ".gltf", ".bin", ".obj", ".fbx", ".hdr", ".exr", ".ktx2", ".basis"].includes(lowerExt) || lowerMime.includes("gltf")) {
+  if ([".glb", ".gltf", ".drc", ".bin", ".obj", ".fbx", ".hdr", ".exr", ".ktx2", ".basis"].includes(lowerExt) || lowerMime.includes("gltf")) {
     return "model";
   }
   if ([".glsl", ".vert", ".frag", ".wgsl"].includes(lowerExt)) {
@@ -147,7 +155,7 @@ export function extractUrlsFromGltf(buffer: Buffer, baseUrl: string): string[] {
  * Only picks up paths with known asset extensions to minimise false positives.
  */
 const DYNAMIC_EXT =
-  "(?:glb|gltf|hdr|exr|ktx2|basis|png|jpg|jpeg|webp|avif|gif|svg|woff2|woff|ttf|otf|mp4|webm|mp3|ogg|bin|json)";
+  `(?:${ASSET_EXTENSIONS}|json)`;
 
 /**
  * Finds asset paths that JS builds at runtime (`"dir/name_" + id + ".jpg"` or a template
@@ -165,15 +173,22 @@ export function extractDynamicAssetPatterns(js: string): string[] {
   return [...found].sort();
 }
 
+/** The asset path strings written in a JS bundle, unresolved. */
+export function extractJsAssetReferences(js: string): string[] {
+  const re = new RegExp(`["'\`]([^"'\`\\s]*\\.(?:${ASSET_EXTENSIONS}))["'\`]`, "gi");
+  const references = new Set<string>();
+  for (const m of js.matchAll(re)) {
+    const path = m[1]!;
+    // A bare ".png" / "dir/.glb" is the tail of a concatenated path, not a file; "${...}" is a template.
+    if (/(^|\/)\.[a-z0-9]+$/i.test(path) || hasUnfilledTemplate(path)) continue;
+    references.add(path);
+  }
+  return [...references];
+}
+
 export function extractUrlsFromJs(js: string, baseUrl: string): string[] {
-  const ASSET_PATH_RE = /["'`]([^"'`\s]*\.(?:glb|gltf|hdr|exr|ktx2|basis|png|jpg|jpeg|webp|avif|gif|svg|woff2|woff|ttf|otf|mp4|webm|bin|vert|frag|glsl|wgsl))["'`]/gi;
   const urls: string[] = [];
-  let m: RegExpExecArray | null;
-  while ((m = ASSET_PATH_RE.exec(js)) !== null) {
-    const path = m[1];
-    if (!path) continue;
-    // A bare ".png" / "dir/.glb" is the tail of a concatenated path, not a file.
-    if (/(^|\/)\.[a-z0-9]+$/i.test(path)) continue;
+  for (const path of extractJsAssetReferences(js)) {
     try {
       urls.push(new URL(path, baseUrl).toString());
     } catch {
@@ -295,76 +310,86 @@ export async function mirrorAssets(
     discoveredSet.add(extra);
   }
 
-  // Queue is dynamic — GLTF/GLB/CSS downloads can enqueue more URLs.
-  const queue = Array.from(discoveredSet);
-  const queued = new Set<string>(queue);
+  // Queue is dynamic — GLTF/GLB/CSS downloads can enqueue more URLs. Each entry lists the URLs
+  // to try for one file, best guess first.
+  const queue: string[][] = [...discoveredSet]
+    .filter((url) => !hasUnfilledTemplate(url))
+    .map((url) => [url]);
+  const queued = new Set<string>(queue.map((entry) => entry[0]!));
+  for (const group of options.referenceGroups ?? []) {
+    if (!group.some((url) => queued.has(url))) queue.push(group);
+  }
   const usedFilenames = new Set<string>();
   const records: AssetRecord[] = [];
   const urlMap = new Map<string, string>(); // originalUrl → /assets/subdir/filename
 
   let globalIdx = 0;
 
-  const downloadOne = async (assetUrl: string): Promise<{ buffer: Buffer; mimeType: string | null } | null> => {
+  type Download =
+    | { ok: true; url: string; buffer: Buffer; mimeType: string | null }
+    | { ok: false; url: string; mimeType: string | null; sizeBytes: number; error: string };
+
+  const download = async (url: string): Promise<Download> => {
+    const fail = (error: string, mimeType: string | null = null, sizeBytes = 0): Download => ({
+      ok: false,
+      url,
+      mimeType,
+      sizeBytes,
+      error,
+    });
     try {
-      validateTargetUrl(assetUrl, { allowPrivateNetwork: options.allowPrivateNetwork });
+      validateTargetUrl(url, { allowPrivateNetwork: options.allowPrivateNetwork });
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), timeoutMs);
-      const res = await fetch(assetUrl, { signal: controller.signal }).finally(() => clearTimeout(timer));
-      if (!res.ok) return null;
-      const buffer = Buffer.from(await res.arrayBuffer());
-      if (buffer.byteLength > maxAssetBytes) return null;
+      const res = await fetch(url, { signal: controller.signal }).finally(() => clearTimeout(timer));
       const mimeType = res.headers.get("content-type")?.split(";")[0]?.trim() ?? null;
-      return { buffer, mimeType };
-    } catch {
-      return null;
+      if (!res.ok) return fail(`HTTP ${res.status}`, mimeType);
+      const buffer = Buffer.from(await res.arrayBuffer());
+      if (buffer.byteLength > maxAssetBytes) {
+        return fail(`Exceeds max asset size (${buffer.byteLength} bytes)`, mimeType, buffer.byteLength);
+      }
+      if (isHtmlResponse(url, mimeType, buffer)) {
+        return fail("Server returned an HTML page instead of the file (not found)", mimeType);
+      }
+      return { ok: true, url, buffer, mimeType };
+    } catch (err) {
+      return fail(err instanceof Error ? err.message : String(err));
     }
   };
 
-  const processOne = async (assetUrl: string) => {
+  const processOne = async (candidates: string[]) => {
+    let result = await download(candidates[0]!);
+    for (const next of candidates.slice(1)) {
+      if (result.ok) break;
+      const attempt = await download(next);
+      // Keep reporting the first guess if every location fails.
+      if (attempt.ok) result = attempt;
+    }
+    if (result.ok && urlMap.has(result.url)) return;
+
     const idx = ++globalIdx;
     const id = `asset-${String(idx).padStart(4, "0")}`;
+    const assetUrl = result.url;
 
-    let downloaded: { buffer: Buffer; mimeType: string | null } | null = null;
-    let fetchError: string | null = null;
+    if (!result.ok) {
+      records.push({
+        id,
+        originalUrl: assetUrl,
+        localPath: null,
+        mimeType: result.mimeType,
+        category: categorizeAsset(assetUrl, result.mimeType),
+        sizeBytes: result.sizeBytes,
+        sha256: null,
+        failed: true,
+        error: result.error,
+      });
+      return;
+    }
 
     try {
-      validateTargetUrl(assetUrl, { allowPrivateNetwork: options.allowPrivateNetwork });
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), timeoutMs);
-      const res = await fetch(assetUrl, { signal: controller.signal }).finally(() => clearTimeout(timer));
-
-      if (!res.ok) {
-        records.push({
-          id,
-          originalUrl: assetUrl,
-          localPath: null,
-          mimeType: res.headers.get("content-type"),
-          category: categorizeAsset(assetUrl, res.headers.get("content-type")),
-          sizeBytes: 0,
-          sha256: null,
-          failed: true,
-          error: `HTTP ${res.status}`,
-        });
-        return;
-      }
-
-      const buffer = Buffer.from(await res.arrayBuffer());
-      if (buffer.byteLength > maxAssetBytes) {
-        records.push({
-          id,
-          originalUrl: assetUrl,
-          localPath: null,
-          mimeType: res.headers.get("content-type"),
-          category: categorizeAsset(assetUrl, res.headers.get("content-type")),
-          sizeBytes: buffer.byteLength,
-          sha256: null,
-          failed: true,
-          error: `Exceeds max asset size (${buffer.byteLength} bytes)`,
-        });
-        return;
-      }
-
-      const mimeType = res.headers.get("content-type")?.split(";")[0]?.trim() ?? null;
+      const { buffer, mimeType } = result;
+      // Claim the URL before the first await so a second route to the same file is skipped.
+      urlMap.set(assetUrl, "");
       const category = categorizeAsset(assetUrl, mimeType);
       const sha256 = createHash("sha256").update(buffer).digest("hex");
 
@@ -394,10 +419,25 @@ export async function mirrorAssets(
                 ? "shaders"
                 : "media";
       const targetSubDir = join(options.publicAssetsDir, subDir);
-      await mkdir(targetSubDir, { recursive: true });
-      await writeFile(join(targetSubDir, finalName), buffer);
-
-      const publicRelativePath = `/assets/${subDir}/${finalName}`;
+      let publicRelativePath = `/assets/${subDir}/${finalName}`;
+      const originalPath = sameOriginPublicPath(assetUrl, options.sourceUrl);
+      let keptOriginalPath = false;
+      if (originalPath) {
+        // Same-site files keep the site's folder layout so the original code can find them.
+        const target = join(dirname(options.publicAssetsDir), originalPath);
+        try {
+          await mkdir(dirname(target), { recursive: true });
+          await writeFile(target, buffer);
+          publicRelativePath = originalPath;
+          keptOriginalPath = true;
+        } catch {
+          // A file and a folder share a name; fall back to the sorted layout.
+        }
+      }
+      if (!keptOriginalPath) {
+        await mkdir(targetSubDir, { recursive: true });
+        await writeFile(join(targetSubDir, finalName), buffer);
+      }
       urlMap.set(assetUrl, publicRelativePath);
 
       records.push({
@@ -419,7 +459,7 @@ export async function mirrorAssets(
         for (const childUrl of extractUrlsFromCss(buffer.toString("utf8"), assetUrl)) {
           if (!queued.has(childUrl)) {
             queued.add(childUrl);
-            queue.push(childUrl);
+            queue.push([childUrl]);
           }
         }
       }
@@ -429,28 +469,25 @@ export async function mirrorAssets(
         for (const childUrl of extractUrlsFromGltf(buffer, assetUrl)) {
           if (!queued.has(childUrl)) {
             queued.add(childUrl);
-            queue.push(childUrl);
+            queue.push([childUrl]);
           }
         }
       }
 
-      downloaded = { buffer, mimeType };
     } catch (err) {
-      fetchError = err instanceof Error ? err.message : String(err);
+      urlMap.delete(assetUrl);
       records.push({
         id,
         originalUrl: assetUrl,
         localPath: null,
-        mimeType: null,
-        category: categorizeAsset(assetUrl, null),
+        mimeType: result.mimeType,
+        category: categorizeAsset(assetUrl, result.mimeType),
         sizeBytes: 0,
         sha256: null,
         failed: true,
-        error: fetchError,
+        error: err instanceof Error ? err.message : String(err),
       });
     }
-
-    void downloaded; // used in secondary discovery above
   };
 
   // Process queue with bounded concurrency. Queue can grow during processing.
@@ -460,8 +497,8 @@ export async function mirrorAssets(
   const drain = async () => {
     while (head < queue.length || inFlight.size > 0) {
       while (inFlight.size < concurrency && head < queue.length) {
-        const url = queue[head++]!;
-        const p = processOne(url).finally(() => inFlight.delete(p));
+        const entry = queue[head++]!;
+        const p = processOne(entry).finally(() => inFlight.delete(p));
         inFlight.add(p);
       }
       if (inFlight.size > 0) await Promise.race(inFlight);

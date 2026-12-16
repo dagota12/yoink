@@ -47,7 +47,7 @@ export function buildNotCapturedMd(metadata: CaptureMetadata, assets: AssetsMani
     ),
     ...section(
       "Assets that failed to download",
-      "Referenced by the site but not in `public/assets/`.",
+      "Referenced by the site but not in `public/`.",
       failedAssets.map((a) => `${a.originalUrl} — ${a.error ?? "unknown error"}`),
     ),
     ...section(
