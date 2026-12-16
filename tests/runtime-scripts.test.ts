@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   MAX_RUNTIME_SCRIPTS,
+  extractWorkerUrls,
   isScriptResponse,
   selectRuntimeScriptUrls,
 } from "../src/capture/runtime-scripts";
@@ -30,5 +31,16 @@ describe("selectRuntimeScriptUrls", () => {
   test("caps the count", () => {
     const loaded = Array.from({ length: 200 }, (_, i) => `https://a.com/c${i}.js`);
     expect(selectRuntimeScriptUrls(loaded, []).length).toBe(MAX_RUNTIME_SCRIPTS);
+  });
+});
+
+describe("extractWorkerUrls", () => {
+  test("finds workers named in code, including new URL() form", () => {
+    const js =
+      'new Worker("/assets/audioworker-1.js"); new SharedWorker(new URL(`w/b.mjs`, import.meta.url)); new Worker(url)';
+    expect(extractWorkerUrls(js, "https://a.com/")).toEqual([
+      "https://a.com/assets/audioworker-1.js",
+      "https://a.com/w/b.mjs",
+    ]);
   });
 });

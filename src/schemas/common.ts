@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 export const SCHEMA_VERSION = "0.1.0";
-export const GENERATOR_VERSION = "0.1.0";
+export const GENERATOR_VERSION = "0.1.1";
 
 export const ViewportNameSchema = z.enum(["desktop", "tablet", "mobile"]);
 export type ViewportName = z.infer<typeof ViewportNameSchema>;

@@ -4,6 +4,7 @@ import {
   extractAssetDirLiterals,
   hasUnfilledTemplate,
   isHtmlResponse,
+  isMirrorableResponse,
   sameOriginPublicPath,
 } from "../src/capture/asset-resolve";
 import { extractJsAssetReferences } from "../src/capture/assets";
@@ -69,5 +70,13 @@ describe("buildReferenceCandidates", () => {
       "./draco/",
     ]);
     expect(extractAssetDirLiterals("setPath(`${q.base}/assets/audio/`)")).toEqual(["assets/audio/"]);
+  });
+});
+
+describe("isMirrorableResponse", () => {
+  test("takes same-site JSON but not third-party JSON", () => {
+    expect(isMirrorableResponse(`${PAGE}assets/fonts/Mono.json`, PAGE)).toBe(true);
+    expect(isMirrorableResponse("https://stats.test/collect.json", PAGE)).toBe(false);
+    expect(isMirrorableResponse("https://cdn.test/a.png", PAGE)).toBe(true);
   });
 });

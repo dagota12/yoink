@@ -21,13 +21,19 @@ import {
   rewriteCssUrls,
 } from "./assets";
 import {
-  NETWORK_ASSET_EXT_RE,
   buildReferenceCandidates,
   extractAssetDirLiterals,
+  isMirrorableResponse,
+  sameOriginPublicPath,
 } from "./asset-resolve";
 import { extractDomAndCss } from "./dom-css";
 import { installGlProbe, isNearlyUniform, waitForHydration } from "./hydrate";
-import { isScriptResponse, saveRuntimeScripts, selectRuntimeScriptUrls } from "./runtime-scripts";
+import {
+  extractWorkerUrls,
+  isScriptResponse,
+  saveRuntimeScripts,
+  selectRuntimeScriptUrls,
+} from "./runtime-scripts";
 import { waitForSceneToAppear } from "./first-screen";
 import { captureScrollStops } from "./scroll-stops";
 import { extractAndSaveShaders } from "./shaders";
@@ -127,7 +133,7 @@ export async function captureWebsite(options: CaptureOptions): Promise<CaptureRe
       if (res.ok() && isScriptResponse(resUrl, res.request().resourceType())) {
         networkScriptUrls.add(resUrl);
       }
-      if (res.ok() && NETWORK_ASSET_EXT_RE.test(resUrl)) {
+      if (res.ok() && isMirrorableResponse(resUrl, validated.toString())) {
         networkAssetUrls.add(resUrl);
       }
     });
@@ -168,6 +174,25 @@ export async function captureWebsite(options: CaptureOptions): Promise<CaptureRe
       );
       domCss.scripts.push(...runtimeScripts);
       logger.info(`Saved ${runtimeScripts.length} script(s) the page loaded at runtime.`);
+    }
+
+    // Workers that never started during capture are only visible as strings in the code.
+    const workerRefs: string[] = [];
+    for (const script of domCss.scripts) {
+      const code = await readFile(join(options.outputDir, script.localPath), "utf8").catch(() => "");
+      workerRefs.push(...extractWorkerUrls(code, page.url()));
+    }
+    const workerUrls = selectRuntimeScriptUrls(
+      workerRefs,
+      domCss.scripts.map((sc) => sc.src),
+    );
+    if (workerUrls.length > 0) {
+      const nextIndex =
+        Math.max(0, ...domCss.scripts.map((sc) => Number(sc.id.replace(/\D/g, "")) || 0)) + 1;
+      domCss.scripts.push(
+        ...(await saveRuntimeScripts(workerUrls, scriptsDir, nextIndex, options.allowPrivateNetwork)),
+      );
+      logger.info(`Saved ${workerUrls.length} worker script(s) named in the code.`);
     }
 
     await writeFile(join(captureDir, "page.html"), domCss.html, "utf8");
@@ -224,6 +249,11 @@ export async function captureWebsite(options: CaptureOptions): Promise<CaptureRe
       extraUrls: [
         ...Array.from(networkAssetUrls),
         ...cssExtraUrls,
+        // Same-site scripts also go to public/ under their own names, so imports between them
+        // resolve. The generated app does not load them.
+        ...domCss.scripts.flatMap((sc) =>
+          sc.src && !sc.fetchError && sameOriginPublicPath(sc.src, page.url()) ? [sc.src] : [],
+        ),
       ],
       referenceGroups: buildReferenceCandidates(
         jsReferences,

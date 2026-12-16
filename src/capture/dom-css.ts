@@ -86,7 +86,9 @@ export async function downloadScript(
   try {
     validateTargetUrl(src, { allowPrivateNetwork });
     const res = await fetch(src, { signal: AbortSignal.timeout(8000) });
-    if (res.ok) {
+    if (res.ok && res.headers.get("content-type")?.includes("text/html")) {
+      fetchError = "Server returned an HTML page instead of the script";
+    } else if (res.ok) {
       const rawJs = await res.text();
       content =
         rawJs.length >= 5_000

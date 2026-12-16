@@ -13,6 +13,25 @@ export function isScriptResponse(url: string, resourceType: string): boolean {
   return resourceType === "script" || JS_URL_RE.test(url.split("#")[0] ?? url);
 }
 
+const WORKER_RE =
+  /new\s+(?:Shared)?Worker\(\s*(?:new\s+URL\(\s*)?["'`]([^"'`$\s]+\.m?js(?:\?[^"'`$\s]*)?)["'`]/g;
+
+/**
+ * Worker scripts named in the code. A worker that only starts after a click (audio, say) is never
+ * requested during capture, so it has to be found by reading.
+ */
+export function extractWorkerUrls(js: string, pageUrl: string): string[] {
+  const urls = new Set<string>();
+  for (const m of js.matchAll(WORKER_RE)) {
+    try {
+      urls.add(new URL(m[1]!, pageUrl).toString());
+    } catch {
+      // Ignore malformed
+    }
+  }
+  return [...urls];
+}
+
 /**
  * Picks script URLs the page loaded at runtime that are not already saved from `<script>` tags,
  * de-duplicated and capped. Order of first appearance is kept.

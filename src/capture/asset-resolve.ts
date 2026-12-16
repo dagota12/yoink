@@ -6,6 +6,21 @@ export const ASSET_EXTENSIONS =
 
 export const NETWORK_ASSET_EXT_RE = new RegExp(`\\.(?:${ASSET_EXTENSIONS})(?:\\?|$)`, "i");
 
+/**
+ * True for a network response worth mirroring: a known binary asset type from anywhere, or a
+ * `.json` data file (font layouts, scene descriptions) from the site itself. Third-party JSON is
+ * mostly analytics and API traffic, so it is left out.
+ */
+export function isMirrorableResponse(url: string, pageUrl: string): boolean {
+  if (NETWORK_ASSET_EXT_RE.test(url)) return true;
+  try {
+    const target = new URL(url);
+    return /\.json$/i.test(target.pathname) && target.origin === new URL(pageUrl).origin;
+  } catch {
+    return false;
+  }
+}
+
 /** Upper bounds that keep the folder search cheap. */
 const MAX_CANDIDATES_PER_REFERENCE = 8;
 const MAX_REFERENCES = 300;

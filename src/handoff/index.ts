@@ -158,7 +158,7 @@ ${librariesMd}
 - \`app/globals.css\` — Tailwind v4 import + reconstructed stylesheets with local asset URLs
 - \`components/\` — Extracted structural components:
 ${componentListMd || "- (none)"}
-- \`public/\` — Mirrored assets (${assets.stats.mirrored}/${assets.stats.total} mirrored). Same-site files keep the site's own paths; others are in \`public/assets/\`. \`yoink/capture/assets.json\` maps each URL to its file.
+- \`public/\` — Mirrored assets (${assets.stats.mirrored}/${assets.stats.total} mirrored). Same-site files (scripts included) keep the site's own paths; others are in \`public/assets/\`. \`yoink/capture/assets.json\` maps each URL to its file.
 - The generated components do **not** load or run the captured scripts; any script-driven rendering has to be rebuilt or wired up by you.
 - \`yoink/\` — **Read-only capture evidence** (HTML, computed styles, reference screenshots, scripts, and visual diffs)
 
