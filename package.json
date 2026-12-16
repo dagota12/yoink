@@ -1,6 +1,6 @@
 {
   "name": "yoink",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Local-first website reconstruction CLI that transforms an existing website into a runnable Next.js application.",
   "license": "MIT",
   "files": [

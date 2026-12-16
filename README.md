@@ -2,7 +2,7 @@
 
 **Clone a website without rebuilding it by hand.** Give Yoink a URL and you get a runnable Next.js copy of the page, plus everything your AI coding agent needs to finish it.
 
-> **Status: v0.1.0, developer preview.** Expect rough edges.
+> **Status: v0.1.1, developer preview.** Expect rough edges.
 
 ## The problem
 
@@ -20,7 +20,7 @@ It opens the site in a real browser, collects that material, and builds a first 
 | Instead of | You get |
 |---|---|
 | Recreating the layout from a screenshot | A Next.js project built from the rendered page and its CSS |
-| Downloading assets one at a time | Images, fonts, video and 3D models saved in the project |
+| Downloading assets one at a time | Images, fonts, video, audio and 3D models saved in the project |
 | Eyeballing whether it matches | Reference screenshots and a visual similarity score |
 | Guessing how things move | Recorded interactions and animation data, readable JS and shaders |
 | Explaining the site to your agent | An `AGENTS.md` brief, including what was **not** captured |
@@ -53,10 +53,10 @@ Then give `example.zip` to your agent with something like:
 
 ## Install
 
-Download `yoink-0.1.0.tgz` from the [latest release](../../releases/latest), then:
+Download `yoink-0.1.1.tgz` from the [latest release](../../releases/latest), then:
 
 ```bash
-bun add -g ./yoink-0.1.0.tgz
+bun add -g ./yoink-0.1.1.tgz
 yoink setup   # downloads Chromium, once
 ```
 
@@ -84,8 +84,9 @@ Other commands: `yoink verify <dir>` and `yoink inspect <dir>`.
 ## Known limits
 
 - One page per run; no crawling
-- Only the first-load state is captured: nothing revealed by scrolling, hovering or pointer movement
-- Canvas and WebGL scenes are **not** reconstructed. You get the bundles, shaders and models for an agent to rebuild them
+- DOM and styles are captured as first loaded. Below the fold you get a few desktop screenshots only; hover and pointer-driven states are not captured
+- Sites driven by the mouse wheel, or with long intros, may only be captured at their first moments
+- Canvas and WebGL scenes are **not** reconstructed. You get the bundles, shaders and models for an agent to rebuild them; the generated app does not run the captured scripts
 - Asset paths that JavaScript builds at runtime may be missed (they are listed in `yoink/not-captured.md`)
 - Shadow DOM content is not captured
 - Tablet and mobile similarity can be noticeably lower than desktop on some sites
